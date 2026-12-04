@@ -39,7 +39,13 @@ declare module "pdfjs-dist/legacy/build/pdf" {
     transform(m1: number[], m2: number[]): number[];
   };
 
-  export function getDocument(source: { data: ArrayBuffer | Uint8Array; isEvalSupported?: boolean }): {
+  export class PDFDataRangeTransport {
+    constructor(length: number, initialData: Uint8Array);
+    requestDataRange(begin: number, end: number): void;
+    onDataRange(begin: number, chunk: Uint8Array): void;
+  }
+
+  export function getDocument(source: ({ range: PDFDataRangeTransport; length: number; rangeChunkSize: number; disableAutoFetch: boolean } | { data: ArrayBuffer | Uint8Array } | { url: string; httpHeaders?: Record<string, string>; rangeChunkSize?: number; disableRange?: boolean; disableStream?: boolean; disableAutoFetch?: boolean }) & { isEvalSupported?: boolean }): {
     promise: Promise<PdfDocument>;
     destroy(): Promise<void>;
   };

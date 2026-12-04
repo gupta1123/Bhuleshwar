@@ -34,7 +34,7 @@ import {
   CaseDetailRedesign,
   type RedesignedDocumentCard,
 } from "@/components/cases/CaseDetailRedesign";
-import { PdfEvidencePreview } from "@/components/cases/PdfEvidencePreview";
+import { CasePdfSession, PdfEvidencePreview } from "@/components/cases/PdfEvidencePreview";
 import {releaseProtectedPreview} from '@/lib/protected-preview';
 import { TallyInReviewPanel } from "@/components/cases/TallyInReviewPanel";
 import { ExtractedFieldsPanel, type ExtractedFieldItem } from "@/components/cases/ExtractedFieldsPanel";
@@ -696,6 +696,7 @@ function invoiceDisplayText(document: CaseDetailDocument) {
 }
 
 function getInvoiceCopyPreferenceRank(document: CaseDetailDocument) {
+  if (document.invoiceCopyRank !== undefined) return document.invoiceCopyRank;
   const text = invoiceDisplayText(document);
   if (/\b(?:original|main)\s+copy\b|\b(?:original|main)\b/.test(text)) return 0;
   if (/\b(?:duplicate|extra|copy)\b/.test(text)) return 2;
@@ -708,7 +709,7 @@ function getInvoiceDisplayCompletenessScore(document: CaseDetailDocument) {
     return String(value).trim().length > 0;
   }).length;
   const lineScore = (document.lineItems?.length ?? 0) * 5;
-  const textScore = Math.min(8, Math.floor((document.markdown?.trim().length ?? 0) / 500));
+  const textScore = Math.min(8, Math.floor((document.markdownLength ?? document.markdown?.trim().length ?? 0) / 500));
   return fieldScore + lineScore + textScore;
 }
 
@@ -1267,6 +1268,16 @@ function CaseDetailSkeleton() {
 }
 
 export function CaseDetailPage({ caseId }: { caseId: string }) {
+  const [accessGeneration, setAccessGeneration] = useState(0);
+  useEffect(() => {
+    const reset = () => setAccessGeneration(value => value + 1);
+    window.addEventListener("kalika-access-invalidated", reset);
+    return () => window.removeEventListener("kalika-access-invalidated", reset);
+  }, []);
+  return <CaseDetailPageContent key={caseId + ":" + accessGeneration} caseId={caseId} />;
+}
+
+function CaseDetailPageContent({ caseId }: { caseId: string }) {
   const router = useRouter();
   const [detail, setDetail] = useState<SavedCaseDetail | null>(null);
   const [status, setStatus] = useState<LoadState>("loading");
@@ -1299,9 +1310,12 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
   const [dataPaneWidth, setDataPaneWidth] = useState(DEFAULT_DATA_PANE_WIDTH);
   const [isPaneResizing, setIsPaneResizing] = useState(false);
   const [signedFileUrls, setSignedFileUrls] = useState<Record<string, string | null>>({});
+  const [overview, setOverview] = useState<{ id: string; displayName: string; fileId: string | null; fileName: string | null; size: number } | null>(null);
+  const [pdfSession] = useState(() => new CasePdfSession());
   const protectedPreviews = useRef(new Set<string>());
   useEffect(() => {
     const reset = () => {
+      pdfSession.clear();
       for (const url of protectedPreviews.current) releaseProtectedPreview(url);
       protectedPreviews.current.clear();
       setSignedFileUrls({});
@@ -1309,6 +1323,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
     window.addEventListener('kalika-access-invalidated', reset);
     reset();
     return () => {
+      pdfSession.clear();
       window.removeEventListener('kalika-access-invalidated', reset);
       for (const url of protectedPreviews.current) releaseProtectedPreview(url);
       protectedPreviews.current.clear();
@@ -1323,7 +1338,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
   useEffect(() => {
     let active = true;
 
-    fetchCaseDetailPreferCache(caseId)
+    fetchCaseDetailPreferCache(caseId, data => { if (active) setOverview(data); })
       .then((payload) => {
         if (!active) return;
         setDetail(payload);
@@ -1417,7 +1432,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
 
         const jobFinished = !nextStatus.job || nextStatus.job.status === "succeeded";
         if (jobFinished && (nextStatus.caseStatus === "completed" || nextStatus.caseStatus === "accepted" || nextStatus.caseStatus === "rejected")) {
-          const refreshed = await fetchCaseDetail(detail.case.id);
+          const refreshed = await fetchCaseDetail(detail.case.id, true);
           if (!active) return;
           setDetail(refreshed);
           setAnalysisStatus("idle");
@@ -1428,7 +1443,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
         }
 
         if (nextStatus.caseStatus === "failed") {
-          const refreshed = await fetchCaseDetail(detail.case.id);
+          const refreshed = await fetchCaseDetail(detail.case.id, true);
           if (!active) return;
           setDetail(refreshed);
           setAnalysisStatus("error");
@@ -1444,14 +1459,16 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
       }
     };
 
-    void pollStatus();
-    const intervalId = window.setInterval(() => {
-      void pollStatus();
-    }, 3000);
+    let timer: number | undefined;
+    const tick = async () => {
+      await pollStatus();
+      if (active) timer = window.setTimeout(tick, 3000);
+    };
+    void tick();
 
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      window.clearTimeout(timer);
     };
   }, [detail, detail?.case.id, detail?.case.status]);
 
@@ -1793,7 +1810,9 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
 
   const activePreviewFile =
     activeDocumentFiles[previewPageIndex] ?? activeDocumentFiles[0] ?? null;
-  const activeFileUrl = activePreviewFile
+  const streamFile = activePreviewFile?.mimeType?.toLowerCase() === "application/pdf";
+  const streamPath = (id: string, fileId: string) => `/api/cases/${id}/files?fileId=${fileId}&content=1&stream=pdf`;
+  const activeFileUrl = streamFile && activePreviewFile && detail ? streamPath(detail.case.id, activePreviewFile.id) : activePreviewFile
     ? signedFileUrls[activePreviewFile.id] ?? activePreviewFile.signedUrl ?? null
     : null;
   const previewPageCount = activeDocumentFiles.length || activeDocument?.pageCount || 1;
@@ -1859,7 +1878,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
 
   const previewCaseId = detail?.case.id;
   const previewFileId = activePreviewFile?.id;
-  const hasPreviewResult = Boolean(activePreviewFile?.signedUrl) ||
+  const hasPreviewResult = streamFile || Boolean(activePreviewFile?.signedUrl) ||
     (previewFileId != null && Object.prototype.hasOwnProperty.call(signedFileUrls, previewFileId));
 
   const isPreviewUrlLoading = Boolean(previewCaseId && previewFileId && !hasPreviewResult);
@@ -1956,7 +1975,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
       setDraftFileStatus("saving");
       setDraftFileError(null);
       await appendCaseFiles(detail.case.id, buildDraftUploads(selectedFiles));
-      const refreshed = await fetchCaseDetail(detail.case.id);
+      const refreshed = await fetchCaseDetail(detail.case.id, true);
       setDetail(refreshed);
       setDraftFileStatus("idle");
     } catch (appendError) {
@@ -2073,6 +2092,10 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
   if (status === "loading") {
     return (
       <AppShell defaultSidebarCollapsed>
+        {overview?.id === caseId && <div className="p-4"><h1 className="font-semibold">{overview.displayName}</h1>
+          {overview.fileName && <p>{overview.fileName}</p>}
+          {overview.fileId && overview.fileName?.toLowerCase().endsWith(".pdf") &&
+            <div className="h-[55vh]"><PdfEvidencePreview session={pdfSession} fileSize={overview.size} url={streamPath(caseId, overview.fileId)} pageNumber={1} /></div>}</div>}
         <CaseDetailSkeleton />
       </AppShell>
     );
@@ -2420,7 +2443,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
             <button onClick={() => setPdfRotation(r => (r + 270) % 360)}>Rotate left</button>
             <button onClick={() => setPdfRotation(r => (r + 90) % 360)}>Rotate right</button>
           </div>
-          <PdfEvidencePreview
+          <PdfEvidencePreview session={pdfSession} fileSize={activePreviewFile?.sizeBytes}
             url={activeFileUrl}
             pageNumber={activePdfPage}
             zoom={previewZoom}
@@ -3051,7 +3074,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
                     </div>
                   </div>
                 ) : (
-                  <PdfEvidencePreview
+                  <PdfEvidencePreview session={pdfSession} fileSize={activePreviewFile?.sizeBytes}
                     url={activeFileUrl}
                     pageNumber={activePdfPage}
                     zoom={previewZoom}

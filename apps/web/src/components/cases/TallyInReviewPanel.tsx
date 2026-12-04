@@ -11,6 +11,7 @@ export function TallyInReviewPanel({
 }) {
   return (
     <TallyPurchasePostingPanel
+      key={caseId}
       caseId={caseId}
     />
   );

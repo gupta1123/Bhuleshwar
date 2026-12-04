@@ -103,7 +103,30 @@ export type TallyPostingReview = {
   lines: TallyPostingLine[];
 };
 
+const withholdingFields = [
+  ["applyTds194q", "tds194qLedgerName", "194q", "purchase_goods"],
+  ["applyTransportTds", "transportTdsLedgerName", "transport", "goods_transport"],
+  ["applyGstTds", "cgstTdsLedgerName", "cgst_tds", "gst_tds_cgst"],
+  ["applyGstTds", "sgstTdsLedgerName", "sgst_tds", "gst_tds_sgst"],
+  ["applyGstTds", "igstTdsLedgerName", "igst_tds", "gst_tds_igst"],
+] as const;
+
+export function fillSavedTdsLedgers(review: TallyPostingReview, saved: Record<string, string> | undefined,
+  ledgers: TallyMasterOption[], edited: ReadonlySet<string>) {
+  let next = review;
+  if (!saved) return next;
+  for (const [toggle, field, key, alias] of withholdingFields) {
+    if (!review[toggle] || review[field] || edited.has(field)) continue;
+    const name = saved[key] || saved[alias];
+    if (!name) continue;
+    const matches = ledgers.filter(option => option.name.trim().toLowerCase() === name.trim().toLowerCase());
+    if (matches.length === 1) next = { ...next, [field]: matches[0].name };
+  }
+  return next;
+}
+
 export type TallyPostingResponse = {
+  savedTdsLedgers?: Record<string, string>;
   liveMatchingComplete?: boolean;
   supplierLedgerMatch?: SupplierLedgerMatch;
   lineMasterMatches?: PurchaseLineMasterSuggestion[];
@@ -407,7 +430,8 @@ function liveTokenAffinity(left: unknown, right: unknown) {
  */
 export function prepareLiveTallyCatalogue(
   resultValue: unknown,
-  review?: TallyPostingReview | null
+  review?: TallyPostingReview | null,
+  savedTdsLedgers?: Record<string, string>
 ): { compactResult: unknown; masterOptions: TallyPostingResponse["masterOptions"] } {
   const result = liveRecord(resultValue);
   const masters = liveRecord(result?.masters);
@@ -467,6 +491,7 @@ export function prepareLiveTallyCatalogue(
   const godownOptions = convert(masters.godowns, "godown");
 
   const selectedNames = new Set([
+    ...Object.values(savedTdsLedgers ?? {}),
     review?.supplierLedgerName,
     review?.cgstLedgerName,
     review?.sgstLedgerName,
@@ -807,17 +832,43 @@ export async function fetchTallyPurchasePosting(
   return readResponse(response, "Failed to load Tally posting review.");
 }
 
+export function changedPurchaseFields(base: TallyPostingReview, next: TallyPostingReview) {
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(next) as (keyof TallyPostingReview)[]) {
+    if (key !== "lines" && JSON.stringify(next[key]) !== JSON.stringify(base[key])) patch[key] = next[key];
+  }
+  const before = new Map(base.lines.map(line => [line.lineId, line]));
+  const lines = next.lines.flatMap(line => {
+    const prior = before.get(line.lineId);
+    const fields = Object.entries(line).filter(([key, value]) => key !== "lineId" && value !== prior?.[key as keyof typeof line]);
+    return fields.length ? [{lineId: line.lineId, ...Object.fromEntries(fields)}] : [];
+  });
+  if (lines.length) patch.lines = lines;
+  return patch;
+}
+
+// Keep edits made since dispatch while accepting canonical values from that write.
+export function rebasePurchaseReview(submitted: TallyPostingReview, current: TallyPostingReview, saved: TallyPostingReview) {
+  const delta = changedPurchaseFields(submitted, current);
+  const {lines, ...fields} = delta;
+  const changedLines = new Map((lines as Partial<TallyPostingLine>[] | undefined)?.map(line => [line.lineId, line]));
+  return {...saved, ...fields, lines: saved.lines.map(line => ({...line, ...changedLines.get(line.lineId)}))};
+}
+
 export async function saveTallyPurchasePosting(
   caseId: string,
   review: TallyPostingReview,
   connectionId: string,
   companyName: string,
-  liveMasters?: unknown
+  liveMasters?: unknown,
+  expectedRevision?: number,
+  base?: TallyPostingReview | null
 ) {
   const response = await apiFetch(`/api/cases/${caseId}/tally-posting`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ review, connectionId, companyName, liveMasters, compactResponse: true }),
+    body: JSON.stringify({ ...(base && expectedRevision ? {reviewDelta: changedPurchaseFields(base, review)} : {review}),
+      connectionId, companyName, liveMasters, expectedRevision, compactResponse: true }),
   });
   return readResponse(response, "Failed to save Tally posting review.");
 }
@@ -850,7 +901,8 @@ export async function approveAndQueueTallyPurchasePosting(
   connectionId?: string | null,
   companyName?: string | null,
   liveMasters?: unknown,
-  workflowRevision?: number
+  workflowRevision?: number,
+  expectedRevision?: number
 ) {
   const response = await apiFetch(`/api/cases/${caseId}/tally-posting`, {
     method: "POST",
@@ -858,6 +910,7 @@ export async function approveAndQueueTallyPurchasePosting(
     body: JSON.stringify({
       action: "approve_and_queue",
       workflowRevision,
+      expectedRevision,
       acknowledgedWarningCodes,
       allowedBlockerKeys,
       connectionId,
@@ -921,6 +974,7 @@ export async function prepareTallyPurchasePostingFromLive(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       action: "prepare_live_context",
+      deferMatching: true,
       connectionId,
       companyName,
       liveMasters,

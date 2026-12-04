@@ -202,6 +202,12 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
       (printed.cgst ? cgstTds : 0) + (printed.sgst ? sgstTds : 0) + (printed.igst ? igstTds : 0)
     : Math.abs(purchaseMoneyPaise(input.invoiceWithholdingAmount) ?? 0);
 
+  const combinedTax = taxes.reduce((sum, amount) => sum + amount, 0);
+  // Some local invoices round each 9% head to paise before adding the two heads.
+  const separateHeadsMatch = input.taxMode === "cgst_sgst" &&
+    bases.reduce((sum, basis, i) => sum + 2 * Math.round(basis * rates[i] / 20000), 0) === invoiceGst;
+  const sourceTax = separateHeadsMatch ? invoiceGst : combinedTax;
+  const sourceTotal = bases.reduce((sum, basis) => sum + basis, 0) + sourceTax + tcs + invoiceRoundOff - invoiceWithholding;
   return {
     calculationVersion: PURCHASE_CALCULATION_VERSION,
     basicAmount: purchaseFormatPaise(basic),
@@ -214,7 +220,8 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
     igstAmount: purchaseFormatPaise(igst),
     gstAmount: purchaseFormatPaise(gst),
     invoiceGstAmount: purchaseFormatPaise(invoiceGst),
-    sourceGstDifference: purchaseFormatPaise(taxes.reduce((sum, amount) => sum + amount, 0) - invoiceGst),
+    sourceGstDifference: purchaseFormatPaise(sourceTax - invoiceGst),
+    sourceTotalDifference: purchaseFormatPaise(sourceTotal - invoiceTotal),
     gstDifference: purchaseFormatPaise(gst - invoiceGst),
     tds194qAmount: purchaseFormatPaise(tds194q),
     tds194qBasisAmount: purchaseFormatPaise(tdsBasis),

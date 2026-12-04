@@ -2,8 +2,13 @@
 
 import React, { useEffect, useRef, useState } from "react";
 
+import { apiFetch, buildApiUrl, getApiAccessToken } from "@/lib/api-client";
+import { loadProtectedCasePreview, releaseProtectedPreview } from "@/lib/protected-preview";
+
 export type PdfEvidencePreviewProps = {
   url: string;
+  session?: CasePdfSession;
+  fileSize?: number | null;
   pageNumber: number;
   zoom?: number;
   /** "width" fills the pane width (default); "page" shows the whole page at once. */
@@ -77,8 +82,58 @@ function findMatchRange(text: string, query: string, occurrence: number) {
   return { start: found, end: found + query.length };
 }
 
+// Owned by one case page. Its loading task survives the transition from the
+// early file preview to the full document pane, including an in-flight download.
+type PdfTask = ReturnType<PdfJsModule["getDocument"]>;
+export class CasePdfSession {
+  private current?: { url: string; controller: AbortController; task: Promise<PdfTask> };
+  open(url: string, start: (signal: AbortSignal) => Promise<PdfTask>) {
+    if (this.current?.url !== url) {
+      this.clear();
+      const controller = new AbortController();
+      this.current = { url, controller, task: start(controller.signal) };
+    }
+    return this.current.task;
+  }
+  clear() {
+    const entry = this.current;
+    this.current = undefined;
+    if (!entry) return;
+    entry.controller.abort();
+    void entry.task.then(task => task.destroy()).catch(() => {});
+  }
+}
+
+async function openRangedPdf(lib: PdfJsModule, url: string, size: number, signal: AbortSignal) {
+  const chunk = 512 * 1024;
+  async function read(begin: number, end: number) {
+    const response = await apiFetch(url, { signal, cache: "no-store", headers: { Range: `bytes=${begin}-${end - 1}` } });
+    if (response.headers.get("content-type")?.split(";")[0] !== "application/pdf" ||
+        (response.status !== 200 && (response.status !== 206 ||
+          response.headers.get("content-range") !== `bytes ${begin}-${end - 1}/${size}`))) {
+      throw new Error("Invalid PDF range.");
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length !== (response.status === 200 ? size : end - begin)) throw new Error("Incomplete PDF range.");
+    return bytes;
+  }
+  const first = await read(0, Math.min(size, chunk));
+  signal.throwIfAborted();
+  if (first.length === size) return lib.getDocument({ data: first, isEvalSupported: false });
+  const transport = new lib.PDFDataRangeTransport(size, first);
+  const task = lib.getDocument({ range: transport, length: size, rangeChunkSize: chunk, disableAutoFetch: true, isEvalSupported: false });
+  transport.requestDataRange = (begin, end) => {
+    void read(begin, end).then(bytes => {
+      if (!signal.aborted) transport.onDataRange(begin, bytes.length === size ? bytes.slice(begin, end) : bytes);
+    }).catch(() => { if (!signal.aborted) void task.destroy().catch(() => {}); });
+  };
+  return task;
+}
+
 export function PdfEvidencePreview({
   url,
+  session,
+  fileSize,
   pageNumber = 1,
   zoom = 1,
   fitMode = "width",
@@ -107,7 +162,9 @@ export function PdfEvidencePreview({
   });
 
   const [pdf, setPdf] = useState<{ url: string; doc: PdfDocument } | null>(null);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [fallback, setFallback] = useState<{ source: string; url: string } | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const containerWidth = containerSize.width;
   const safeRotation = ((Math.round(rotation / 90) * 90) % 360 + 360) % 360;
@@ -118,34 +175,52 @@ export function PdfEvidencePreview({
   // Load the document once per url. Any failure drops back to the browser's own viewer below.
   useEffect(() => {
     let cancelled = false;
-    let loaded: PdfDocument | null = null;
-
-    (async () => {
+    const owner = session ?? new CasePdfSession();
+    let fallbackUrl: string | undefined;
+    const controller = new AbortController();
+    const protectedPath = url.match(/^\/api\/cases\/([a-zA-Z0-9-]+)\/files\?fileId=([a-zA-Z0-9-]+)&content=1&stream=pdf$/);
+    const organization = sessionStorage.getItem("kalika-access-organization");
+    setLoadError("");
+    setPdf(null);
+    setFallback(null);
+    void (async () => {
       try {
-        const [lib, response] = await Promise.all([loadPdfJs(), fetch(url)]);
-        if (!response.ok) throw new Error(`Preview request failed (${response.status}).`);
-        const data = new Uint8Array(await response.arrayBuffer());
-        const doc = await lib.getDocument({ data, isEvalSupported: false }).promise;
-        if (cancelled) {
-          void doc.destroy();
-          return;
-        }
-        loaded = doc;
+        const [lib, token] = await Promise.all([loadPdfJs(), protectedPath ? getApiAccessToken() : null]);
+        if (cancelled) return;
+        const task = await owner.open(url, async signal => {
+          if (protectedPath && fileSize && fileSize > 4 * 1024 * 1024) return openRangedPdf(lib, url, fileSize, signal);
+          return lib.getDocument({ url: protectedPath ? buildApiUrl(url) : url, isEvalSupported: false, disableRange: true,
+            ...(protectedPath ? { httpHeaders: {
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              ...(organization ? { "X-Kalika-Organization": organization } : {}),
+            } } : {}),
+          });
+        });
+        const doc = await task.promise;
+        if (cancelled) return;
         setPdf({ url, doc });
         onPageCountChangeRef.current?.(doc.numPages);
-      } catch (error) {
+      } catch {
         if (cancelled) return;
-        console.warn("Falling back to the browser PDF viewer", error);
-        setFailedUrl(url);
+        owner.clear();
+        try {
+          fallbackUrl = protectedPath ? await loadProtectedCasePreview(protectedPath[1], protectedPath[2],
+            url.replace("&stream=pdf", ""), controller.signal) : url;
+          if (!cancelled) setFallback({ source: url, url: fallbackUrl });
+          else if (protectedPath) releaseProtectedPreview(fallbackUrl);
+        } catch {
+          if (!cancelled) setLoadError("Could not open the PDF.");
+        }
       }
     })();
-
     return () => {
       cancelled = true;
+      controller.abort();
+      if (!session) owner.clear();
+      if (protectedPath && fallbackUrl) releaseProtectedPreview(fallbackUrl);
       scannedKeyRef.current = "";
-      if (loaded) void loaded.destroy();
     };
-  }, [url]);
+  }, [url, retry, session, fileSize]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -161,7 +236,7 @@ export function PdfEvidencePreview({
   }, []);
 
   const doc = pdf?.url === url ? pdf.doc : null;
-  const usingFallback = failedUrl === url;
+  const usingFallback = fallback?.source === url;
 
   // If the evidence text is not on this page, look through the document's page range once per query.
   useEffect(() => {
@@ -272,7 +347,7 @@ export function PdfEvidencePreview({
       );
     })().catch((error) => {
       if (cancelled || (error as { name?: string })?.name === "RenderingCancelledException") return;
-      console.warn("Unable to render PDF page", error);
+      setLoadError("Could not render this PDF page.");
     });
 
     return () => {
@@ -297,6 +372,7 @@ export function PdfEvidencePreview({
     containerRef.current?.scrollTo({ top: 0, left: 0 });
   }, [url, pageNumber, safeRotation, fitMode]);
 
+  if (loadError) return <div role="alert">{loadError} <button onClick={() => { session?.clear(); setRetry(value => value + 1); }}>Retry preview</button></div>;
   if (usingFallback) {
     const zoomParam = Math.round(safeZoom * 100);
     const view = zoomParam === 100 ? "view=FitH" : `zoom=${zoomParam}`;
@@ -304,7 +380,7 @@ export function PdfEvidencePreview({
     return (
       <div className="relative w-full h-full min-h-[400px] bg-[#ede6d9] flex flex-col">
         <iframe
-          src={`${url}#page=${pageNumber}&${view}${search}&toolbar=0&navpanes=0`}
+          src={`${fallback!.url}#page=${pageNumber}&${view}${search}&toolbar=0&navpanes=0`}
           className="w-full h-full min-h-[400px] border-0 bg-white flex-1"
           title="PDF Preview"
         />

@@ -53,8 +53,10 @@ import {
   prepareLiveTallyApprovalContext,
   withSelectedLiveMasters,
   prepareLiveTallyCatalogue,
+  fillSavedTdsLedgers,
   prepareTallyPurchasePostingFromLive,
   saveTallyPurchasePosting,
+  rebasePurchaseReview,
   selectTallyPurchaseInvoice,
   verifyExistingTallyPurchaseVoucher,
   resetTallyPurchasePostingForRepost,
@@ -482,8 +484,8 @@ function MasterCombobox({
   const [search, setSearch] = useState("");
   const selected = useMemo(() => selectedMasterOption(options, value), [options, value]);
   const visibleState = useMemo(
-    () => searchPurchaseMasterOptions(options, suggestedNames, search),
-    [options, search, suggestedNames]
+    () => open ? searchPurchaseMasterOptions(options, suggestedNames, search) : { visibleOptions: [], hasMore: false },
+    [open, options, search, suggestedNames]
   );
   const visibleOptions = useMemo(() => {
     const current = visibleState.visibleOptions;
@@ -759,8 +761,17 @@ export type TallyPurchaseValidationState = {
   checking: boolean;
 };
 
+function useWithholdingOptions(options: TallyMasterOption[], role: PurchaseWithholdingRole, current: string | undefined) {
+  return useMemo(() => {
+    const valid = options.filter((option) => isPurchaseWithholdingOption(option, role) || option.name === current);
+    return valid.length ? valid : options;
+  }, [options, role, current]);
+}
+
+
 export function TallyPurchasePostingPanel({
   caseId,
+  active = true,
   quickView = false,
   onApprovePacket,
   onHeaderStateChange,
@@ -769,6 +780,7 @@ export function TallyPurchasePostingPanel({
   allowedBlockerKeys = [],
 }: {
   caseId: string;
+  active?: boolean;
   quickView?: boolean;
   onApprovePacket?: () => Promise<void>;
   onHeaderStateChange?: (state: TallyPurchaseHeaderState) => void;
@@ -800,6 +812,8 @@ export function TallyPurchasePostingPanel({
   const [resetConfirm, setResetConfirm] = useState(false);
   const [refreshingMasters, setRefreshingMasters] = useState(false);
   const [liveMastersReady, setLiveMastersReady] = useState(false);
+  const [confirmAfterSave, setConfirmAfterSave] = useState(false);
+  const postingRequestInFlight = useRef(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [warningsAcknowledged, setWarningsAcknowledged] = useState(false);
   const [editingGstRate, setEditingGstRate] = useState(false);
@@ -820,8 +834,19 @@ export function TallyPurchasePostingPanel({
   // The review on screen right now. A save that finishes after newer edits
   // must not replace them; a failed automatic save waits for the next edit.
   const currentReviewRef = useRef<TallyPostingReview | null>(null);
+  const saveInFlight = useRef(false);
+  const lastSavedReview = useRef<TallyPostingReview | null>(null);
+  const draftRevision = useRef(0);
+  const lastEditAt = useRef(0);
+  function markEdited() {
+    lastEditAt.current = Date.now();
+    setDirty(true);
+  }
   const editedFields = useRef(new Set<string>());
-  function applyPreparedReview(incoming: TallyPostingReview | null) {
+  function applyPreparedReview(incoming: TallyPostingReview | null, revision: number) {
+    if (revision < draftRevision.current) return;
+    lastSavedReview.current = incoming;
+    draftRevision.current = revision;
     setReview(current => {
       if (!incoming || !current || incoming.selectedInvoiceDocumentId !== current.selectedInvoiceDocumentId) return incoming;
       const fields = Object.fromEntries(Object.entries(current).filter(([key]) => editedFields.current.has(key)));
@@ -861,7 +886,7 @@ export function TallyPurchasePostingPanel({
       setPayload(hydrated);
       setSelectedConnectionId(hydrated.selectedConnectionId ?? connectionId ?? "");
       setSelectedCompanyName(hydrated.selectedCompanyName ?? companyName ?? "");
-      if (replaceReview || (!dirty && !review)) applyPreparedReview(hydrated.review);
+      if (!dirtyRef.current && (replaceReview || !currentReviewRef.current)) applyPreparedReview(hydrated.review, hydrated.posting?.revision ?? 0);
       // A failed posting loaded from storage is history, not a failure of the
       // current page operation. Keep it in the footer/status area; only a new
       // live request or posting transition should raise the prominent banner.
@@ -874,13 +899,13 @@ export function TallyPurchasePostingPanel({
       setState("error");
       return null;
     }
-  }, [caseId, dirty, review, withLiveMasterOptions]);
+  }, [caseId, withLiveMasterOptions]);
 
   // Show the saved catalogue immediately, then validate it against a full
   // live Tally read in the background. A reviewer must not need to discover
   // and click Refresh to see changed supplier GSTINs or stock-item HSNs.
   useEffect(() => {
-    if(approval.required && approval.loading)return;
+    if(approval.initialReadPending)return;
     if (automaticLiveRefreshRef.current === caseId) return;
     automaticLiveRefreshRef.current = caseId;
     setLiveMastersReady(false);
@@ -930,7 +955,7 @@ export function TallyPurchasePostingPanel({
       const connectionId = next.selectedConnectionId;
       const companyName = next.selectedCompanyName;
       const applyCatalogue = async (liveMasters: unknown, noticeText: string) => {
-        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review);
+        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers);
         if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('Tally returned no ledgers. Check the selected company and use Refresh to retry.');
         liveMasterResultRef.current = liveCatalogue.compactResult;
         liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -947,7 +972,7 @@ export function TallyPurchasePostingPanel({
         const editingReview = dirtyRef.current ? currentReviewRef.current : null;
         setPayload(editingReview ? { ...hydrated, review: editingReview } : hydrated);
         if (!editingReview) {
-          applyPreparedReview(hydrated.review);
+          applyPreparedReview(hydrated.review, hydrated.posting?.revision ?? 0);
           setSupplierLedgerMatch(hydrated.supplierLedgerMatch ?? null);
           setLineMasterMatches(hydrated.lineMasterMatches ?? []);
         }
@@ -960,7 +985,7 @@ export function TallyPurchasePostingPanel({
       // Fill dropdowns and resolve fixed masters from SQL immediately. This
       // preview is non-authoritative; the full live pass below validates it.
       const applyCachedOptions = async (liveMasters: unknown) => {
-        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review);
+        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers);
         if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('The saved Tally catalogue is empty.');
         liveMasterResultRef.current = liveCatalogue.compactResult;
         liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -991,7 +1016,7 @@ export function TallyPurchasePostingPanel({
           const editingReview = dirtyRef.current ? currentReviewRef.current : null;
           setPayload({ ...hydrated, review: editingReview ?? cachedReview, liveMatchingComplete: false });
           if (!editingReview) {
-            applyPreparedReview(cachedReview);
+            applyPreparedReview(cachedReview, hydrated.posting?.revision ?? 0);
             setLineMasterMatches(hydrated.lineMasterMatches ?? []);
           }
         } catch (prepareError) {
@@ -1084,10 +1109,10 @@ export function TallyPurchasePostingPanel({
         automaticLiveRefreshRef.current = null;
       }
     };
-  }, [caseId,approval.enabled,approval.required,approval.loading,approval.error,approval.workflow?.state,approval.snapshot?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [caseId,approval.enabled,approval.required,approval.initialReadPending,approval.error,approval.workflow?.state,approval.snapshot?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!liveMastersReady || !selectedConnectionId || !selectedCompanyName || !review?.supplierName) {
+    if (!active || !liveMastersReady || !selectedConnectionId || !selectedCompanyName || !review?.supplierName) {
       setMatchingIndexedSupplierLedger(false);
       return;
     }
@@ -1129,7 +1154,7 @@ export function TallyPurchasePostingPanel({
       if (!cancelled) setMatchingIndexedSupplierLedger(false);
     });
     return () => { cancelled = true; };
-  }, [liveMastersReady, review?.supplierGstin, review?.supplierName, selectedCompanyName, selectedConnectionId]);
+  }, [active, liveMastersReady, review?.supplierGstin, review?.supplierName, selectedCompanyName, selectedConnectionId]);
 
   useEffect(() => {
     const postingStatus = payload?.posting?.status;
@@ -1304,12 +1329,21 @@ export function TallyPurchasePostingPanel({
   }, [onHeaderStateChange, payload]);
 
   const postingLocked = ["approved", "queued", "creating", "created", "verification_required"].includes(payload?.posting?.status ?? "");
-  const locked = postingLocked || (approval.enabled && !canAccess(approval.snapshot,'purchases.prepare')) ||
+  const locked = selectingInvoiceId !== null || approvingPacket || queueing || postingLocked || (approval.enabled && !canAccess(approval.snapshot,'purchases.prepare')) ||
     (approval.required && (approval.loading || Boolean(approval.error) || Boolean(approval.workflow && approval.workflow.state !== 'draft')));
   const ledgerOptions = useMemo(
     () => dedupeMasterOptions(payload?.masterOptions.ledgers ?? []),
     [payload?.masterOptions.ledgers]
   );
+  const catalogueLedgers = payload?.masterOptions.ledgers;
+  // An operator may enable a deduction before the company catalogue arrives.
+  useEffect(() => {
+    if (!review || locked || !payload?.savedTdsLedgers || !catalogueLedgers) return;
+    const filled = fillSavedTdsLedgers(review, payload.savedTdsLedgers, catalogueLedgers, editedFields.current);
+    if (filled === review) return;
+    setReview(current => current === review ? filled : current);
+    markEdited();
+  }, [review, locked, payload?.savedTdsLedgers, catalogueLedgers]);
   const stockItemOptions = useMemo(
     () => payload?.masterOptions.stockItems ?? [],
     [payload?.masterOptions.stockItems]
@@ -1371,7 +1405,7 @@ export function TallyPurchasePostingPanel({
     const supplierName = review?.supplierName?.trim() ?? "";
     const supplierGstin = review?.supplierGstin?.trim() ?? "";
     if (
-      locked ||
+      !active || locked ||
       refreshingMasters ||
       payload?.liveMatchingComplete ||
       review?.supplierLedgerName?.trim() ||
@@ -1406,7 +1440,7 @@ export function TallyPurchasePostingPanel({
         setSupplierLedgerMatch(match);
         if (match.matchType === "direct_match" && match.ledgerName) {
           setReview((current) => current && !editedFields.current.has("supplierLedgerName") && !current.supplierLedgerName && current.supplierGstin.trim() === supplierGstin && current.supplierName.trim() === supplierName ? { ...current, supplierLedgerName: match.ledgerName ?? "" } : current);
-          setDirty(true);
+          markEdited();
         }
       })
       .catch((matchError) => {
@@ -1417,6 +1451,7 @@ export function TallyPurchasePostingPanel({
       .finally(() => setMatchingSupplierLedger(false));
   }, [
     caseId,
+    active,
     locked,
     refreshingMasters,
     payload?.liveMatchingComplete,
@@ -1433,7 +1468,7 @@ export function TallyPurchasePostingPanel({
 
   useEffect(() => {
     if (
-      locked ||
+      !active || locked ||
       refreshingMasters ||
       payload?.liveMatchingComplete ||
       !review ||
@@ -1493,7 +1528,7 @@ export function TallyPurchasePostingPanel({
             };
           }),
         } : current);
-        setDirty(true);
+        markEdited();
       })
       .catch((matchError) => {
         setLineMasterMatchError(
@@ -1503,6 +1538,7 @@ export function TallyPurchasePostingPanel({
       .finally(() => setMatchingLineMasters(false));
   }, [
     caseId,
+    active,
     locked,
     refreshingMasters,
     payload?.liveMatchingComplete,
@@ -1544,16 +1580,12 @@ export function TallyPurchasePostingPanel({
   const freightOptions = freightRanked.options;
   // Withholding pickers list only ledgers that the posting check accepts for
   // that deduction (plus the current choice, which may come from a mapping).
-  const withholdingOptions = (options: TallyMasterOption[], role: PurchaseWithholdingRole, current: string | undefined) => {
-    const valid = options.filter((option) => isPurchaseWithholdingOption(option, role) || option.name === current);
-    return valid.length ? valid : options;
-  };
-  const tds194qOptions = withholdingOptions(tds194qRanked.options, "194q", review?.tds194qLedgerName);
-  const transportTdsOptions = withholdingOptions(transportTdsRanked.options, "transport", review?.transportTdsLedgerName);
-  const cgstTdsOptions = withholdingOptions(cgstTdsRanked.options, "cgst_tds", review?.cgstTdsLedgerName);
-  const sgstTdsOptions = withholdingOptions(sgstTdsRanked.options, "sgst_tds", review?.sgstTdsLedgerName);
-  const igstTdsOptions = withholdingOptions(igstTdsRanked.options, "igst_tds", review?.igstTdsLedgerName);
-  const tcsOptions = withholdingOptions(tcsRanked.options, "tcs", review?.tcsLedgerName);
+  const tds194qOptions = useWithholdingOptions(tds194qRanked.options, "194q", review?.tds194qLedgerName);
+  const transportTdsOptions = useWithholdingOptions(transportTdsRanked.options, "transport", review?.transportTdsLedgerName);
+  const cgstTdsOptions = useWithholdingOptions(cgstTdsRanked.options, "cgst_tds", review?.cgstTdsLedgerName);
+  const sgstTdsOptions = useWithholdingOptions(sgstTdsRanked.options, "sgst_tds", review?.sgstTdsLedgerName);
+  const igstTdsOptions = useWithholdingOptions(igstTdsRanked.options, "igst_tds", review?.igstTdsLedgerName);
+  const tcsOptions = useWithholdingOptions(tcsRanked.options, "tcs", review?.tcsLedgerName);
   const roundOffOptions = roundOffRanked.options;
   // Keep expensive 50k-master line rankings across ordinary amount and text
   // edits. Each cache is discarded when its authoritative option array changes.
@@ -1631,7 +1663,7 @@ export function TallyPurchasePostingPanel({
         targetId: issueAnchor(item),
         overrideKey: `${item.code}:${item.lineId ?? item.scope}`,
       })),
-      warnings: (payload?.warnings ?? []).map((item) => ({
+      warnings: (payload?.warnings ?? []).filter(item => item.code !== "TALLY_MASTERS_STALE").map((item) => ({
         ...item,
         targetId: issueAnchor(item),
         overrideKey: `${item.code}:${item.lineId ?? item.scope}`,
@@ -1673,12 +1705,13 @@ export function TallyPurchasePostingPanel({
       setSupplierLedgerMatchError(null);
       automaticSupplierMatchKeyRef.current = "";
     }
-    setDirty(true);
+    markEdited();
     setNotice(null);
   }
 
   async function persistReview(nextReview: TallyPostingReview) {
-    if (!selectedConnectionId || !selectedCompanyName || locked) return;
+    if (!selectedConnectionId || !selectedCompanyName || locked || saveInFlight.current || currentReviewRef.current !== nextReview) return;
+    saveInFlight.current = true;
     try {
       setSaving(true);
       setError(null);
@@ -1689,29 +1722,36 @@ export function TallyPurchasePostingPanel({
         nextReview,
         selectedConnectionId,
         selectedCompanyName,
-        withSelectedLiveMasters(liveMasterResultRef.current, nextReview, liveMasterOptionsRef.current)
+        withSelectedLiveMasters(liveMasterResultRef.current, nextReview, liveMasterOptionsRef.current),
+        draftRevision.current, lastSavedReview.current
       );
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
+      if (currentReviewRef.current !== nextReview) {
+        const saved = hydrated.review;
+        if (saved) setReview(current => current && rebasePurchaseReview(nextReview, current, saved));
+        return;
+      }
       setPayload(hydrated);
-      setSelectedConnectionId(hydrated.selectedConnectionId ?? selectedConnectionId);
-      setSelectedCompanyName(hydrated.selectedCompanyName ?? selectedCompanyName);
       setConnectionDirty(false);
-      // Edits made while this save ran stay on screen and are saved next.
-      if (currentReviewRef.current !== nextReview) return;
       setReview(hydrated.review);
       setDirty(false);
       setPickToast(current => current && { ...current, phase: "saved" });
       setNotice(hydrated.readyForApproval
         ? "All changes saved. This voucher is ready to send to Tally."
         : "All changes saved. Complete the highlighted items before approval.");
-      if (approval.required) await approval.refresh();
+      if (approval.required) void approval.refresh().catch(() => {});
     } catch (saveError) {
       autoSaveFailedReviewRef.current = nextReview;
       if (currentReviewRef.current === nextReview) {
         setPickToast(current => current && { ...current, phase: "failed" });
+        const reason = saveError instanceof Error ? saveError.message : "Could not save your changes.";
+        setError(/reload|locked/i.test(reason) ? reason : reason + " Your changes are kept; use Retry.");
       }
-      setError(saveError instanceof Error ? `${saveError.message} Your changes are kept; use Retry.` : "Could not save your changes. Use Retry.");
+
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
   }
@@ -1719,8 +1759,10 @@ export function TallyPurchasePostingPanel({
   function handleAdjustmentToggle(key: "applyTds194q" | "applyTransportTds" | "applyGstTds" | "tcsReceivable") {
     if (!review || locked) return;
     editedFields.current.add(key);
-    setReview(current => current && { ...current, [key]: !current[key] });
-    setDirty(true);
+    setReview(current => current && fillSavedTdsLedgers(
+      { ...current, [key]: !current[key] }, payload?.savedTdsLedgers, catalogueLedgers ?? [], editedFields.current
+    ));
+    markEdited();
     setNotice(null);
   }
 
@@ -1735,7 +1777,7 @@ export function TallyPurchasePostingPanel({
         ),
       };
     });
-    setDirty(true);
+    markEdited();
     setNotice(null);
   }
 
@@ -1752,7 +1794,7 @@ export function TallyPurchasePostingPanel({
         ),
       };
     });
-    setDirty(true);
+    markEdited();
     setNotice(null);
   }
 
@@ -1762,7 +1804,7 @@ export function TallyPurchasePostingPanel({
   }
 
   async function handleInvoiceSelection(documentId: string) {
-    if (!selectedConnectionId || !selectedCompanyName || locked) return;
+    if (!selectedConnectionId || !selectedCompanyName || locked || dirty || saving || saveInFlight.current) return;
     setSelectingInvoiceId(documentId);
     setError(null);
     try {
@@ -1774,6 +1816,8 @@ export function TallyPurchasePostingPanel({
         liveMasterResultRef.current
       );
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
       setPayload(hydrated);
       setReview(hydrated.review);
       setDirty(false);
@@ -1786,7 +1830,7 @@ export function TallyPurchasePostingPanel({
   }
 
   async function handleApprovePacket() {
-    if (!onApprovePacket || approvingPacket || locked) return;
+    if (!onApprovePacket || approvingPacket || locked || dirty || saving || saveInFlight.current) return;
 
     try {
       setApprovingPacket(true);
@@ -1815,6 +1859,8 @@ export function TallyPurchasePostingPanel({
           );
       if (!next) return;
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
       setPayload(hydrated);
       setReview(hydrated.review);
       setSelectedConnectionId(hydrated.selectedConnectionId ?? selectedConnectionId);
@@ -1833,7 +1879,7 @@ export function TallyPurchasePostingPanel({
 
   async function handleApproveAndQueue() {
     if (
-      !effectivelyReadyForApproval ||
+      postingRequestInFlight.current || saveInFlight.current || !effectivelyReadyForApproval ||
       !liveMastersReady || masterValidationPending ||
       dirty ||
       connectionDirty ||
@@ -1846,6 +1892,7 @@ export function TallyPurchasePostingPanel({
       return;
     }
     try {
+      postingRequestInFlight.current = true;
       setQueueing(true);
       setError(null);
       if (!selectedConnectionId || !selectedCompanyName) {
@@ -1870,9 +1917,12 @@ export function TallyPurchasePostingPanel({
         selectedConnectionId,
         selectedCompanyName,
         approvalContext,
-        approval.required ? approval.workflow?.revision : undefined
+        approval.required ? approval.workflow?.revision : undefined,
+        draftRevision.current
       );
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
       setPayload(hydrated);
       setReview(hydrated.review);
       setDirty(false);
@@ -1888,6 +1938,7 @@ export function TallyPurchasePostingPanel({
     } catch (queueError) {
       setError(queueError instanceof Error ? queueError.message : "Could not send the Purchase voucher to Tally.");
     } finally {
+      postingRequestInFlight.current = false;
       setQueueing(false);
     }
   }
@@ -1904,6 +1955,8 @@ export function TallyPurchasePostingPanel({
         payload.posting.companyName
       );
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
       setPayload(hydrated);
       setReview(hydrated.review);
       setResetConfirm(false);
@@ -1927,6 +1980,8 @@ export function TallyPurchasePostingPanel({
         payload.posting.companyName
       );
       const hydrated = withLiveMasterOptions(next);
+      lastSavedReview.current = hydrated.review;
+      draftRevision.current = hydrated.posting?.revision ?? 0;
       setPayload(hydrated);
       setReview(hydrated.review);
       setNotice("Read-only verification queued. Bhuleshwar will not create another voucher.");
@@ -1977,7 +2032,7 @@ export function TallyPurchasePostingPanel({
         },
         onProgress: (message) => setNotice(message),
       });
-      const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, review);
+      const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, review, payload?.savedTdsLedgers);
       if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('Tally returned no ledgers. Check the selected company and use Refresh to retry.');
       liveMasterResultRef.current = liveCatalogue.compactResult;
       liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -1991,7 +2046,7 @@ export function TallyPurchasePostingPanel({
       );
       const hydrated = withLiveMasterOptions(prepared);
       setPayload(hydrated);
-      if (!dirtyRef.current) applyPreparedReview(hydrated.review);
+      if (!dirtyRef.current) applyPreparedReview(hydrated.review, hydrated.posting?.revision ?? 0);
       setSupplierLedgerMatch(hydrated.supplierLedgerMatch ?? null);
       setLineMasterMatches(hydrated.lineMasterMatches ?? []);
       setLiveMastersReady(true);
@@ -2030,7 +2085,7 @@ export function TallyPurchasePostingPanel({
     selectedConnectionId &&
     selectedCompanyName &&
     !locked &&
-    !refreshingMasters &&
+    (!refreshingMasters || liveMastersReady) &&
     (hasUnsavedChanges || !payload?.posting)
   );
   currentReviewRef.current = review;
@@ -2039,11 +2094,12 @@ export function TallyPurchasePostingPanel({
   useEffect(() => {
     if (!(hasUnsavedChanges || !payload?.posting) || !canSave || saving || !review) return;
     if (autoSaveFailedReviewRef.current === review) return;
-    const timer = window.setTimeout(() => { void persistReview(review); }, 800);
+    const elapsed = confirmAfterSave ? 350 : lastEditAt.current ? Date.now() - lastEditAt.current : 0;
+    const timer = window.setTimeout(() => { void persistReview(review); }, Math.max(0, 350 - elapsed));
     return () => window.clearTimeout(timer);
     // persistReview reads current state; re-run only when the edit state changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [review, hasUnsavedChanges, canSave, saving, payload?.posting]);
+  }, [review, hasUnsavedChanges, canSave, saving, payload?.posting, confirmAfterSave]);
   const connection = payload?.connection;
   const connectionReadable = Boolean(
     connection?.bridgeConnected &&
@@ -2094,6 +2150,16 @@ export function TallyPurchasePostingPanel({
     connectionReadable &&
     selectedMatchesActive
   );
+  const canFinishDraft = canSave && hasUnsavedChanges && !postingLocked &&
+    (!approval.enabled || canAccess(approval.snapshot, "purchases.post"));
+  useEffect(() => {
+    if (!confirmAfterSave) return;
+    if (error || !active) { setConfirmAfterSave(false); return; }
+    if (saving || hasUnsavedChanges || masterValidationPending || approval.loading) return;
+    setConfirmAfterSave(false);
+    if (canApprove) setConfirmOpen(true);
+    else setNotice("Changes saved. Review the remaining checks before posting.");
+  }, [confirmAfterSave, active, error, saving, hasUnsavedChanges, masterValidationPending, approval.loading, canApprove]);
   const masterContext = {
     onPick: (label: string, value: string) => setPickToast({
       choice: value ? `${label}: ${value}` : `${label} cleared`, phase: "pending",
@@ -2158,7 +2224,7 @@ export function TallyPurchasePostingPanel({
                   <p className="mt-1 text-xs text-slate-500">{candidate.reason}</p>
                 </div>
                 <Button
-                  disabled={!selectedConnectionId || !selectedCompanyName || selectingInvoiceId !== null}
+                  disabled={!selectedConnectionId || !selectedCompanyName || locked || dirty || saving}
                   onClick={() => void handleInvoiceSelection(candidate.documentId)}
                   variant={candidate.recommended ? "default" : "outline"}
                 >
@@ -2276,7 +2342,7 @@ export function TallyPurchasePostingPanel({
   // supplier's printed round-off only reconciles the invoice total.
   const tallyRoundOff = Number(calculation?.roundOffAmount || 0);
   const showRoundOff = tallyRoundOff !== 0;
-  const signedRoundOff = `${tallyRoundOff > 0 ? "+" : "−"} ${money(String(Math.abs(tallyRoundOff)))}`;
+  const signedRoundOff = `${tallyRoundOff > 0 ? "+" : "âˆ’"} ${money(String(Math.abs(tallyRoundOff)))}`;
   const reviewedTcsValue = Number(String(review.tcsAmount || "0").replace(/,/g, ""));
   const liveTcsAmount = tcsEnabled && Number.isFinite(reviewedTcsValue)
     ? Math.abs(reviewedTcsValue)
@@ -2330,9 +2396,7 @@ export function TallyPurchasePostingPanel({
     : previewPurchaseLedgers.length > 1
       ? "Multiple purchase ledgers"
       : "Purchase ledger not selected";
-  const purchaseReference = review.invoiceNumber
-    ? `${review.invoiceNumber} / ${tallyDate(review.invoiceDate)}`
-    : "Invoice number / date missing";
+  const purchaseReference = review.invoiceNumber.trim() || "Invoice number missing";
   const previewTotalQuantity = review.lines.reduce(
     (total, line) => total + (Number.isFinite(Number(line.quantity)) ? Number(line.quantity) : 0),
     0
@@ -2471,7 +2535,7 @@ export function TallyPurchasePostingPanel({
               return (
                 <Button
                   className="h-auto min-h-9 whitespace-normal px-3 py-2 text-left"
-                  disabled={locked || selectingInvoiceId !== null}
+                  disabled={locked || dirty || saving}
                   key={candidate.documentId}
                   onClick={() => void handleInvoiceSelection(candidate.documentId)}
                   variant={selected ? "default" : "outline"}
@@ -2620,15 +2684,11 @@ export function TallyPurchasePostingPanel({
               const chosenGstin = chosen?.gstin?.trim().toUpperCase();
               const invoiceGstin = review.supplierGstin?.trim().toUpperCase();
               if (!chosenGstin || !invoiceGstin || chosenGstin === invoiceGstin) return null;
-              const sameGstin = supplierLedgerOptions.find((option) => option.gstin?.trim().toUpperCase() === invoiceGstin);
               return (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[10px] leading-4 text-rose-700 lg:col-span-2">
-                  {review.supplierLedgerName} has GSTIN {chosenGstin}, but this invoice is from {invoiceGstin}.
-                  {sameGstin ? (
-                    <button type="button" className="ml-1 font-semibold underline" disabled={locked} onClick={() => updateReview("supplierLedgerName", sameGstin.name)}>
-                      Use {sameGstin.name}
-                    </button>
-                  ) : " Pick the party ledger with the invoice's GSTIN."}
+                <div className="rounded-lg border border-slate-200 px-3 py-2 text-xs lg:col-span-2">
+                  Check the printed supplier GSTIN. The review has {invoiceGstin} and the selected ledger has {chosenGstin}.
+                  <button type="button" disabled={locked} className="ml-1 font-semibold underline"
+                    onClick={() => updateReview("supplierGstin", chosenGstin)}>Use ledger GSTIN</button>
                 </div>
               );
             })()}
@@ -3038,7 +3098,7 @@ export function TallyPurchasePostingPanel({
                   Payable <strong className="text-slate-900">{money(String(liveCalculatedPayable))}</strong>
                   {invoiceTotalKnown ? (
                     <span className={`ml-2 font-semibold ${Math.abs(liveTotalDifference) > 1 ? "text-rose-600" : "text-emerald-700"}`}>
-                      Δ {money(String(liveTotalDifference))}
+                      Î” {money(String(liveTotalDifference))}
                     </span>
                   ) : null}
                 </span>
@@ -3247,7 +3307,7 @@ export function TallyPurchasePostingPanel({
                       ) : null}
                       <span className="text-[#8a7f72]">+</span>
                       <span>{money(calculation?.gstAmount)} GST</span>
-                      <span className="text-[#8a7f72]">−</span>
+                      <span className="text-[#8a7f72]">âˆ’</span>
                       <span>{money(calculation?.totalWithholdingAmount)} deductions</span>
                       {tcsEnabled && <>
                         <span className="text-[#8a7f72]">+</span>
@@ -3255,7 +3315,7 @@ export function TallyPurchasePostingPanel({
                       </>}
                       {showRoundOff ? (
                         <>
-                          <span className="text-[#8a7f72]">{tallyRoundOff > 0 ? "+" : "−"}</span>
+                          <span className="text-[#8a7f72]">{tallyRoundOff > 0 ? "+" : "âˆ’"}</span>
                           <span>{money(String(Math.abs(tallyRoundOff)))} round-off</span>
                         </>
                       ) : null}
@@ -3535,7 +3595,7 @@ export function TallyPurchasePostingPanel({
               {onApprovePacket && !approval.required && (!approval.enabled || canAccess(approval.snapshot,"purchases.approve")) ? (
                 <Button
                   className="bg-emerald-700 text-white hover:bg-emerald-800"
-                  disabled={approvingPacket || locked}
+                  disabled={approvingPacket || locked || dirty || saving}
                   onClick={() => void handleApprovePacket()}
                 >
                   {approvingPacket ? (
@@ -3548,8 +3608,8 @@ export function TallyPurchasePostingPanel({
               ) : (
                 <Button
                   className={canApprove ? "bg-emerald-700 text-white hover:bg-emerald-800" : "bg-slate-200 text-slate-500"}
-                  disabled={!canApprove || queueing}
-                  onClick={() => setConfirmOpen(true)}
+                  disabled={(!canApprove && !canFinishDraft) || queueing || confirmAfterSave}
+                  onClick={() => canApprove ? setConfirmOpen(true) : setConfirmAfterSave(true)}
                   title={staleMastersBlocking ? "Refresh Tally data before approving this voucher." : undefined}
                 >
                   {tallyReviewRefreshing ? (
@@ -3557,7 +3617,7 @@ export function TallyPurchasePostingPanel({
                   ) : (
                     <Send className="h-4 w-4" />
                   )}
-                  {tallyReviewRefreshing
+                  {confirmAfterSave ? "Saving before review..." : tallyReviewRefreshing
                     ? "Checking Tally data"
                     : staleMastersBlocking
                       ? "Refresh Tally data first"

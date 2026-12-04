@@ -7,6 +7,7 @@ import type {
   QueuedUpload,
 } from "@/types/pipeline";
 import { apiFetch } from "@/lib/api-client";
+import { accessCacheEpoch, registerAccessCache } from './access-cache';
 import {loadProtectedCasePreview} from './protected-preview';
 import type { PacketIntelligence } from "@/lib/packet-intelligence";
 import { getQueuedUploadFiles, serializeQueuedUploadGroups } from "@/lib/upload-groups";
@@ -75,6 +76,8 @@ export type SavedCaseDocument = {
   extractedFields: Record<string, unknown>;
   lineItems?: CommercialLineItem[];
   markdown: string;
+  invoiceCopyRank?: number;
+  markdownLength?: number;
   createdAt: string;
 };
 
@@ -91,6 +94,7 @@ export type SavedCaseMismatch = {
 };
 
 export type SavedCaseDetail = {
+  caseVersion?: string;
   case: SavedCaseRecord & {
     processingMeta?: Record<string, unknown>;
   };
@@ -257,7 +261,13 @@ async function readApiResponse<T>(response: Response) {
 
 async function performApiFetch(input: RequestInfo | URL, init?: RequestInit) {
   try {
-    return await apiFetch(String(input), init);
+    const path = String(input);
+    const response = await apiFetch(path, init);
+    if (response.ok && init?.method && !["GET", "HEAD"].includes(init.method)) {
+      const id = path.match(/^\/api\/cases\/([^/?]+)/)?.[1];
+      if (id) { caseReads.delete(id); caseDetails.delete(id); }
+    }
+    return response;
   } catch {
     throw new ApiRequestError(
       "Unable to reach the server. Check your connection and try again."
@@ -789,8 +799,8 @@ export async function deleteCaseForever(caseId: string) {
   );
 }
 
-export async function fetchCaseDetail(caseId: string): Promise<CaseDetailResponse> {
-  const response = await performApiFetch(`/api/cases/${caseId}`, { cache: "no-store" });
+async function readCaseDetail(caseId: string, compact = false): Promise<CaseDetailResponse> {
+  const response = await performApiFetch(`/api/cases/${caseId}${compact ? "?view=review" : ""}`, { cache: "no-store" });
   const { payload, rawText } = await readApiResponse<CaseDetailResponse>(response);
 
   if (
@@ -807,6 +817,7 @@ export async function fetchCaseDetail(caseId: string): Promise<CaseDetailRespons
   }
 
   return {
+    caseVersion: payload.caseVersion,
     case: payload.case,
     files: payload.files,
     documents: payload.documents,
@@ -824,7 +835,46 @@ export async function fetchCaseFileSignedUrl(
   return {fileId, signedUrl: await loadProtectedCasePreview(caseId, fileId, path, signal)};
 }
 
-export const fetchCaseDetailPreferCache = fetchCaseDetail;
+type CaseOverview = { version?: string; id: string; displayName: string; status: string; fileId: string | null; fileName: string | null; size: number };
+const caseDetails = new Map<string, { time: number; detail: CaseDetailResponse }>();
+const caseReads = new Map<string, Promise<CaseDetailResponse>>();
+registerAccessCache("purchase-case-details", () => { caseDetails.clear(); caseReads.clear(); });
+
+export function fetchCaseDetail(caseId: string, compact = false) {
+  if (!compact) return readCaseDetail(caseId);
+  const pending = caseReads.get(caseId);
+  if (pending) return pending;
+  const epoch = accessCacheEpoch();
+  const read = readCaseDetail(caseId, true).then(detail => {
+    if (epoch !== accessCacheEpoch()) throw new Error("Case access changed.");
+    if (caseReads.get(caseId) === read) {
+      caseDetails.delete(caseId);
+      if (caseDetails.size >= 4) caseDetails.delete(caseDetails.keys().next().value!);
+      caseDetails.set(caseId, { time: Date.now(), detail });
+    }
+    return detail;
+  }).finally(() => { if (caseReads.get(caseId) === read) caseReads.delete(caseId); });
+  caseReads.set(caseId, read);
+  return read;
+}
+
+export async function fetchCaseDetailPreferCache(caseId: string, onOverview?: (data: CaseOverview) => void) {
+  const cached = caseDetails.get(caseId);
+  const reuse = cached?.detail.caseVersion && Date.now() - cached.time < 30_000 && !["processing", "draft"].includes(cached.detail.case.status);
+  if (!reuse && !onOverview) return fetchCaseDetail(caseId, true);
+  const overview = async () => {
+    const response = await apiFetch(`/api/cases/${caseId}?view=${reuse ? "revision" : "overview"}`, { cache: "no-store" });
+    if (!response.ok) throw new Error("Case is unavailable.");
+    return (await response.json()).overview as CaseOverview | undefined;
+  };
+  if (reuse) {
+    const current = await overview();
+    if (current?.id === caseId && current.version === cached.detail.caseVersion && current.status === cached.detail.case.status && caseDetails.get(caseId) === cached) return cached.detail;
+  } else if (onOverview) {
+    void overview().then(data => { if (data) onOverview(data); }).catch(() => {});
+  }
+  return fetchCaseDetail(caseId, true);
+}
 export const fetchCaseFileSignedUrlPreferCache = fetchCaseFileSignedUrl;
 
 export type CaseProgress = Pick<SavedAnalysisJob, "status" | "progress" | "stage" | "error"> & { queuePosition?: number | null };

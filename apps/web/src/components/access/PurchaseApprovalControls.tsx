@@ -33,7 +33,7 @@ export function usePurchaseApproval(caseId:string){
   catch(e){setError(e instanceof Error?e.message:'Approval failed.');throw e;}
   finally{setLoading(false);}
  },[caseId,workflow?.revision]);
- return {enabled,required,snapshot,workflow,loading:required && (loading || settledKey !== contextKey),error,refresh,transition};
+ return {enabled,required,snapshot,workflow,initialReadPending:required && settledKey !== contextKey,loading:required && (loading || settledKey !== contextKey),error,refresh,transition};
 }
 export function PurchaseApprovalControls({approval,hasUnsavedChanges,ready}:{approval:ReturnType<typeof usePurchaseApproval>;hasUnsavedChanges:boolean;ready:boolean}){
  const [action,setAction]=useState<'submit'|'approve'|'return'|null>(null),[reason,setReason]=useState('');

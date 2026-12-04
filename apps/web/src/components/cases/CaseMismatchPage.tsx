@@ -35,7 +35,7 @@ import {
 } from "@/lib/document-schema";
 import { isLineItemMismatchField } from "@/lib/line-items";
 import {
-  fetchCaseDetail,
+  fetchCaseDetailPreferCache,
   updateCaseDecision,
   updateCaseMismatchDecisions,
   updateCaseMismatchDecision,
@@ -748,6 +748,16 @@ function MismatchReviewSkeleton() {
 }
 
 export function CaseMismatchPage({ caseId }: { caseId: string }) {
+  const [accessGeneration, setAccessGeneration] = useState(0);
+  useEffect(() => {
+    const reset = () => setAccessGeneration(value => value + 1);
+    window.addEventListener("kalika-access-invalidated", reset);
+    return () => window.removeEventListener("kalika-access-invalidated", reset);
+  }, []);
+  return <CaseMismatchPageContent key={caseId + ":" + accessGeneration} caseId={caseId} />;
+}
+
+function CaseMismatchPageContent({ caseId }: { caseId: string }) {
   const [detail, setDetail] = useState<SavedCaseDetail | null>(null);
   const [status, setStatus] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -790,7 +800,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   useEffect(() => {
     let active = true;
 
-    fetchCaseDetail(caseId)
+    fetchCaseDetailPreferCache(caseId)
       .then((payload) => {
         if (!active) return;
         setDetail(payload);
@@ -977,15 +987,22 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
     setSelectedMismatchIds(new Set());
   }
 
+  function applyIssueDecisions(caseStatus: string, changes: Pick<MismatchRecord, "id" | "resolutionStatus" | "resolvedAt">[]) {
+    const updates = new Map(changes.map(change => [change.id, change]));
+    setDetail(current => current && ({
+      ...current, case: { ...current.case, status: caseStatus },
+      mismatches: current.mismatches.map(issue => updates.has(issue.id) ? { ...issue, ...updates.get(issue.id) } : issue),
+    }));
+  }
+
   async function handleMismatchDecisionFor(mismatch: MismatchRecord, decision: MismatchDecision) {
     if (!detail) return;
 
     try {
       setDecisionStatus("updating");
       setDecisionError(null);
-      await updateCaseMismatchDecision(caseId, mismatch.id, decision);
-      const refreshed = await fetchCaseDetail(caseId);
-      setDetail(refreshed);
+      const result = await updateCaseMismatchDecision(caseId, mismatch.id, decision);
+      applyIssueDecisions(result.caseStatus, [result.mismatch]);
       setSelectedMismatchIds((current) => {
         const next = new Set(current);
         next.delete(mismatch.id);
@@ -1013,9 +1030,8 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
     try {
       setDecisionStatus("updating");
       setDecisionError(null);
-      await updateCaseMismatchDecisions(caseId, selectedPendingMismatchIds, decision);
-      const refreshed = await fetchCaseDetail(caseId);
-      setDetail(refreshed);
+      const result = await updateCaseMismatchDecisions(caseId, selectedPendingMismatchIds, decision);
+      applyIssueDecisions(result.caseStatus, result.mismatches);
       setSelectedMismatchIds(new Set());
       setDecisionStatus("idle");
     } catch (decisionFailure) {
@@ -1429,6 +1445,8 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
                 {tallyOpened ? (
                   <div className={reviewMode === "tally" ? "contents" : "hidden"} aria-hidden={reviewMode !== "tally"}>
                     <TallyPurchasePostingPanel
+                      active={reviewMode === "tally"}
+                      key={caseId}
                       caseId={caseId}
                       onApprovePacket={
                         detail.case.status === "completed" &&

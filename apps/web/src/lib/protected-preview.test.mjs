@@ -6,7 +6,7 @@ const expected='/api/cases/case/files?fileId=file&content=1';
 function fixture(contentType="application/pdf", payload){
  let epoch=0,clear,resolve;const calls=[],revoked=[],exports={};
  const body=new Promise(r=>{resolve=r;});
- const imports={'./api-client':{apiFetch:async path=>{calls.push(path);return {ok:true,headers:{get:()=>contentType},json:async()=>payload,blob:()=>body};}},
+ const imports={'./api-client':{apiFetch:async path=>{calls.push(path);return {ok:true,headers:{get:()=>typeof contentType === 'function' ? contentType(path) : contentType},json:async()=>payload,blob:()=>body};}},
  './access-cache':{accessCacheEpoch:()=>epoch,registerAccessCache:(_name,fn)=>{clear=fn;}}};
  vm.runInNewContext(code,{exports,require:name=>imports[name],URLSearchParams,DOMException,
   URL:{createObjectURL:()=> 'blob:fixture',revokeObjectURL:url=>revoked.push(url)},window:{addEventListener(){}}});
@@ -34,4 +34,18 @@ test('case preview takes one request for protected bytes or legacy signed metada
      type==='application/pdf'?'blob:fixture':'https://storage.test/file');
    assert.deepEqual(f.calls,[expected]);
  }
+});
+
+test('reopening rechecks access and reuses bytes only for the same file', async () => {
+ const reply = {fileId:'file',contentPath:expected};
+ const f=fixture(path=>path===expected?'application/pdf':'application/json',reply);
+ f.resolve({size:4});
+ await f.api.loadProtectedCasePreview('case','file',expected);
+ assert.equal(await f.api.loadProtectedCasePreview('case','file',expected),'blob:fixture');
+ assert.deepEqual(f.calls,[expected,expected.replace('&content=1','')]);
+ reply.fileId='other';
+ await assert.rejects(f.api.loadProtectedCasePreview('case','file',expected),/Invalid/);
+ f.change();
+ await f.api.loadProtectedCasePreview('case','file',expected);
+ assert.equal(f.calls.at(-1),expected);
 });

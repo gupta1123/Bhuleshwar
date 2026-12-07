@@ -81,3 +81,12 @@ for (const catalogueSize of [10_000, 50_000]) {
     context.diagnostic(JSON.stringify({ catalogueSize, ledgerIndexBuildMs, stockIndexBuildMs, open, keyboardSearch, ledgerRanking, stockRanking }));
   });
 }
+
+test("ledger selection resolves harmless spacing only when unambiguous", () => {
+  const ledger = {...option(1), name: "Purchases -  M.S.-BILLETS"};
+  const other = {...option(2), name: "Purchases -   M.S.-BILLETS"};
+  const find = performanceModule.selectedMasterOption;
+  assert.equal(find([ledger], "Purchases - M.S.-BILLETS"), ledger);
+  assert.equal(find([ledger, other], "Purchases - M.S.-BILLETS"), null);
+  assert.equal(find([ledger, other], other.name), other);
+});

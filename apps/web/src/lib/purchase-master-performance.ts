@@ -15,6 +15,7 @@ export type PurchaseLedgerRole =
   | "round_off";
 
 type SearchIndex = {
+  bySpacedName: Map<string, TallyMasterOption | null>;
   byName: Map<string, TallyMasterOption>;
   rows: Array<{ option: TallyMasterOption; searchText: string }>;
 };
@@ -89,7 +90,13 @@ function searchIndex(options: TallyMasterOption[]) {
       .join(" ")
       .toLowerCase(),
   }));
+  const bySpacedName = new Map<string, TallyMasterOption | null>();
+  for (const option of options) {
+    const key = option.name.trim().toLowerCase().replace(/\s+/g, " ");
+    bySpacedName.set(key, bySpacedName.has(key) ? null : option);
+  }
   const index = {
+    bySpacedName,
     byName: new Map(options.map((option) => [option.name.trim().toLowerCase(), option])),
     rows,
   };
@@ -98,7 +105,9 @@ function searchIndex(options: TallyMasterOption[]) {
 }
 
 export function selectedMasterOption(options: TallyMasterOption[], value: string) {
-  return searchIndex(options).byName.get(value.trim().toLowerCase()) ?? null;
+  const index = searchIndex(options);
+  const key = value.trim().toLowerCase();
+  return index.byName.get(key) ?? index.bySpacedName.get(key.replace(/\s+/g, " ")) ?? null;
 }
 
 export function searchPurchaseMasterOptions(

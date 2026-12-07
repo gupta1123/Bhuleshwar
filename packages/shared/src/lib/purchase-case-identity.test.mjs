@@ -28,3 +28,16 @@ test("never substitutes BSAPL or an upstream seller for an unknown supplier", ()
 test("multiple bills from the same direct supplier retain the name without guessing a number", () => {
   assert.equal(purchaseCaseIdentity([direct, invoice("Vishwa Geeta Ispat", "BSAPL", "42")]).title, "Vishwa Geeta Ispat");
 });
+
+test("Hanuman 437 uses the named direct copy when another copy lacks a seller", () => {
+  const named = invoice("M/S Hanuman Trading Company", "BSAPL", "437");
+  const blank = invoice("", "Bhuleshwar Steel", "437");
+  const motherBill = invoice("VRKP Ispat", "Hanuman Trading Company", "VI26Y-05719");
+  for (const docs of [[blank, motherBill, named], [named, blank, motherBill]]) {
+    assert.equal(purchaseCaseIdentity(docs).title, "Hanuman Trading Company / 437");
+  }
+  for (const other of [invoice("", "BSAPL", "438"), invoice("", "BSAPL", ""),
+    invoice("Different seller", "BSAPL", "437")]) {
+    assert.equal(purchaseCaseIdentity([named, other]).supplier, "Supplier pending");
+  }
+});

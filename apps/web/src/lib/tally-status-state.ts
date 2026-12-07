@@ -1,6 +1,6 @@
-export type TallyIndicator = { status: 'checking' | 'connected' | 'attention' | 'disconnected' | 'unavailable'; companyName: string | null };
+export type TallyIndicator = { machineName?: string; status: 'checking' | 'connected' | 'attention' | 'disconnected' | 'unavailable'; companyName: string | null };
 export type ConnectionObservation = {
-  id: string; bridgeConnected?: boolean; tallyReachable?: boolean; companyLoaded?: boolean;
+  id: string; installationId?: string | null; bridgeConnected?: boolean; tallyReachable?: boolean; companyLoaded?: boolean;
   lastCompanyName?: string | null; lastHeartbeatAt?: string | null; lastTestedAt?: string | null;
 };
 export type IndicatorScope = { connectionId: string | null; companyName?: string | null };
@@ -29,4 +29,12 @@ export function heartbeatAge(connection: ConnectionObservation | undefined, serv
   const tested = Date.parse(connection.lastTestedAt || '');
   if (!Number.isFinite(heartbeat) || !Number.isFinite(tested) || !Number.isFinite(serverDate)) return Infinity;
   return Math.max(0, serverDate - heartbeat, serverDate - tested);
+}
+
+export function companyServerConnection<T extends { installationId?: string | null }>(connections: T[], installationId: string) {
+  return connections.find(connection => connection.installationId === installationId);
+}
+
+export function connectorMachineName(installationId: string) {
+  return installationId.replace(/-(?:win32|linux|darwin)-(?:x64|arm64|ia32)-.+$/i, '');
 }

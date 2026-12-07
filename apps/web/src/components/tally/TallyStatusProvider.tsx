@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { apiFetch } from '@/lib/api-client';
 import { readPreferredTallyConnectionId } from '@/lib/tally-company-selection';
-import { deriveTallyIndicator, heartbeatAge, INITIAL_TALLY_INDICATOR,
+import { companyServerConnection, connectorMachineName, deriveTallyIndicator, heartbeatAge, INITIAL_TALLY_INDICATOR,
   type ConnectionObservation, type IndicatorScope } from '@/lib/tally-status-state';
 
 const Context = createContext(INITIAL_TALLY_INDICATOR);
@@ -18,7 +18,7 @@ function selectedScope(): IndicatorScope {
   } catch { return { connectionId }; }
 }
 
-const CACHE_KEY = 'bhuleshwar.tallyIndicator.v1';
+const CACHE_KEY = 'bhuleshwar.tallyIndicator.v2';
 function readCachedIndicator(): typeof INITIAL_TALLY_INDICATOR | null {
   try {
     const raw = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
@@ -47,6 +47,7 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
   useEffect(() => {
     if (publicPage) { setValue(INITIAL_TALLY_INDICATOR); return; }
     let alive = true, generation = 0, pending = false, received = 0, lastRefresh = -Infinity, invalidatedAt = -Infinity, observedAt = -Infinity;
+    let serverInstallationId: string | null = null;
     let connections: ConnectionObservation[] | null = null;
     let scope = selectedScope(), scopeKey = JSON.stringify(scope), serverDate = NaN;
     const update = () => {
@@ -58,11 +59,12 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
       }
       if (!navigator.onLine) { setValue({status:'unavailable',companyName:null}); return; }
       if (connections) {
-        const connection = scope.connectionId ? connections.find(c => c.id === scope.connectionId)
+        const connection = serverInstallationId ? companyServerConnection(connections, serverInstallationId) : scope.connectionId ? connections.find(c => c.id === scope.connectionId)
           : connections.length === 1 ? connections[0] : undefined;
         const age = performance.now() - received;
-        const nextValue = deriveTallyIndicator(connections, scope, age, heartbeatAge(connection, serverDate) + age, true);
-        setValue(previous => previous.status === nextValue.status && previous.companyName === nextValue.companyName ? previous : nextValue);
+        const nextValue = deriveTallyIndicator(serverInstallationId ? (connection ? [connection] : []) : connections, serverInstallationId ? {connectionId: connection?.id ?? null} : scope, age, heartbeatAge(connection, serverDate) + age, true);
+        nextValue.machineName = serverInstallationId ? connectorMachineName(serverInstallationId) : undefined;
+        setValue(previous => previous.machineName === nextValue.machineName && previous.status === nextValue.status && previous.companyName === nextValue.companyName ? previous : nextValue);
       }
     };
     const refresh = async (force = false) => {
@@ -77,7 +79,7 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
         update();
         if (!alive || requestGeneration !== generation) return;
         if (requestStarted < observedAt) return;
-        connections = payload.connections || []; received = performance.now();
+        serverInstallationId = payload.serverInstallationId ?? null; connections = payload.connections || []; received = performance.now();
         serverDate = Date.parse(payload.observedAt || response.headers.get('date') || '');
         update();
       } catch {
@@ -90,7 +92,7 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
       update();
       if (!alive || !Array.isArray(detail?.connections) || !Number.isFinite(detail.started) ||
         detail.started < invalidatedAt || detail.started < observedAt) return;
-      observedAt = detail.started; connections = detail.connections; received = performance.now(); lastRefresh = received;
+      observedAt = detail.started; serverInstallationId = detail.serverInstallationId ?? null; connections = detail.connections; received = performance.now(); lastRefresh = received;
       serverDate = Date.parse(detail.serverDate || ''); update();
     };
     const storageChanged = (event: StorageEvent) => {

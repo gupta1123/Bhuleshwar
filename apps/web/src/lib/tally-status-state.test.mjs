@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {deriveTallyIndicator,heartbeatAge} from './tally-status-state.ts';
+import {companyServerConnection,connectorMachineName,deriveTallyIndicator,heartbeatAge} from './tally-status-state.ts';
 const connection={id:'client',bridgeConnected:true,tallyReachable:true,companyLoaded:true,lastCompanyName:'Client Company',
   lastHeartbeatAt:'2026-09-04T10:00:00Z',lastTestedAt:'2026-09-04T10:00:00Z'};
 test('fresh selected company remains connected; route navigation does not affect the state',()=>{
@@ -22,4 +22,14 @@ test('wrong company, unreadable Tally and disconnected agent have distinct state
 test('heartbeat age uses server clock and fails closed when timestamps are missing',()=>{
   assert.equal(heartbeatAge(connection,Date.parse('2026-09-04T10:00:30Z')),30000);
   assert.equal(heartbeatAge({...connection,lastTestedAt:null},Date.now()),Infinity);
+});
+
+test('company pin wins over a newer workstation and never falls back when offline or missing', () => {
+  const server = {...connection, installationId:'TALLY-SERVER-win32-x64-uuid'};
+  const workstation = {...connection, id:'other', installationId:'Sandip-PC-win32-x64-uuid'};
+  const rows = [workstation, server];
+  assert.equal(companyServerConnection(rows, server.installationId), server);
+  assert.equal(connectorMachineName(server.installationId), 'TALLY-SERVER');
+  assert.equal(companyServerConnection([workstation, {...server, bridgeConnected:false}], server.installationId)?.bridgeConnected, false);
+  assert.equal(companyServerConnection([workstation], server.installationId), undefined);
 });

@@ -23,6 +23,8 @@ import { ServerSupportPanel } from "./ServerSupportPanel";
 import { TallyCompanyLinkingPanel } from "@/components/tally/TallyCompanyLinkingPanel";
 import { CaseConfirmDialog } from "@/components/cases/CaseConfirmDialog";
 
+import { companyServerConnection, connectorMachineName } from "@/lib/tally-status-state";
+
 const DEFAULT_TALLY_URL = "http://localhost:9000";
 const DEFAULT_LAN_TALLY_URL = "http://192.168.1.10:9000";
 const SELECTED_CONNECTION_STORAGE_KEY = "kalika:selected-tally-connection";
@@ -32,6 +34,7 @@ const CONNECTION_CONTROL_STORAGE_PREFIX = "kalika:tally-connection-control:";
 type TallySetupMode = "same_machine" | "lan_server";
 
 type TallyConnection = {
+  installationId?: string | null;
   id: string;
   displayName: string;
   status: string;
@@ -72,6 +75,7 @@ type CompanyOption = {
 };
 
 type ConnectionsResponse = {
+  serverInstallationId?: string | null;
   connections?: TallyConnection[];
   error?: string;
 };
@@ -304,6 +308,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
   const [view, setView] = useState<"home" | "connection">(initialView);
   const [connections, setConnections] = useState<TallyConnection[]>([]);
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
+  const [serverInstallationId, setServerInstallationId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -321,7 +326,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
   } | null>(null);
   const statusRefreshInFlight = useRef(false);
 
-  const selectedConnection =
+  const selectedConnection = serverInstallationId ? companyServerConnection(connections, serverInstallationId) ?? null :
     connections.find((connection) => connection.id === selectedId) ??
     connections[0] ??
     null;
@@ -396,7 +401,9 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
         typeof window !== "undefined"
           ? (window.localStorage.getItem(SELECTED_CONNECTION_STORAGE_KEY) ?? "")
           : "";
-      const selectedConnectionId = nextConnections.some(
+      const pin = payload.serverInstallationId ?? null;
+      setServerInstallationId(pin);
+      const selectedConnectionId = pin ? companyServerConnection(nextConnections, pin)?.id || "" : nextConnections.some(
         (connection) => connection.id === (selectedId || stored),
       )
         ? (selectedId || stored)
@@ -828,10 +835,10 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
             {companyLoaded ? "Connection ready" : connectorActive ? "Connector online" : "Setup required"}
           </div>
           <h2 className="mt-2 text-xl font-black tracking-tight text-[#1a1a1a] sm:text-2xl">
-            {companyLoaded ? `Connected to ${selectedConnection?.lastCompanyName || "Tally Prime"}` : "Bring Tally Prime online"}
+            {companyLoaded ? `Connected to ${selectedConnection?.lastCompanyName || "Tally Prime"}` : serverInstallationId ? connectorMachineName(serverInstallationId) + (connectorActive ? " needs attention" : " is offline") : "Bring Tally Prime online"}
           </h2>
           <p className="mt-2 max-w-md text-xs font-semibold leading-5 text-[#6f6255]">
-            {companyLoaded ? "Your connector, Tally Prime, and company are ready for Bhuleshwar workflows." : "Connect this workstation to sync companies, masters, and accounting entries."}
+            {companyLoaded ? "Your connector, Tally Prime, and company are ready for Bhuleshwar workflows." : serverInstallationId ? "Check Tally on the designated company server." : "Connect this workstation to sync companies, masters, and accounting entries."}
           </p>
         </div>
       </section>
@@ -947,7 +954,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold text-[#1a1a1a]">
-                      {selectedConnection.displayName}
+                      {serverInstallationId ? "Company server · " + connectorMachineName(serverInstallationId) : selectedConnection.displayName}
                     </h3>
                     <Badge
                       className={

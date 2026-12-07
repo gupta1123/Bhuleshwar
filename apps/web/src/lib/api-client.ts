@@ -164,7 +164,7 @@ export async function apiFetch(path: string, init?: RequestInit) {
       // Reuse status reads already performed by pages; the sidebar need not
       // issue a second request to learn about their refreshed observations.
       void response.clone().json().then(payload => window.dispatchEvent(new CustomEvent('kalika:tally-status-observed', {
-        detail: { connections: payload.connections, serverDate: payload.observedAt || response.headers.get('date'), started },
+        detail: { connections: payload.connections, serverInstallationId: payload.serverInstallationId, serverDate: payload.observedAt || response.headers.get('date'), started },
       }))).catch(() => {});
     } else if (response.ok && init?.method && !['GET','HEAD','OPTIONS'].includes(init.method.toUpperCase()) &&
       /^\/api\/tally\/connections\/(?:disconnect-others|[^/]+\/(?:disconnect|pair))$/.test(path)) {

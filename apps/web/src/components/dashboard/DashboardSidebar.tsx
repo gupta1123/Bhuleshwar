@@ -88,7 +88,7 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   useEffect(() => setCollapsed(defaultCollapsed), [defaultCollapsed]);
-  const { status: tallyStatus, companyName: tallyCompanyName } = useTallyIndicator();
+  const { status: tallyStatus, companyName: tallyCompanyName, machineName } = useTallyIndicator();
   const userRowRef = useRef<HTMLDivElement>(null);
 
   const displayUser: UserInfo = user ?? (snapshot ? {name:snapshot.member.display_name,email:snapshot.member.email} : {
@@ -224,8 +224,8 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
                     ? "Status unavailable"
                     : "Tally disconnected"}
             </span>
-            {tallyCompanyName && tallyStatus === "connected" ? (
-              <span className={styles.tallyStatusCompany}>{tallyCompanyName}</span>
+            {machineName || (tallyCompanyName && tallyStatus === "connected") ? (
+              <span className={styles.tallyStatusCompany}>{[machineName, tallyStatus === "connected" && tallyCompanyName].filter(Boolean).join(" · ")}</span>
             ) : null}
           </span>
           <PlugZap className={styles.tallyStatusIcon} aria-hidden="true" />

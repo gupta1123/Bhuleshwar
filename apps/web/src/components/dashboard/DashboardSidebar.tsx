@@ -225,7 +225,7 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
                     : "Tally disconnected"}
             </span>
             {machineName || (tallyCompanyName && tallyStatus === "connected") ? (
-              <span className={styles.tallyStatusCompany}>{[machineName, tallyStatus === "connected" && tallyCompanyName].filter(Boolean).join(" · ")}</span>
+              <span className={styles.tallyStatusCompany}>{[machineName, tallyStatus === "connected" && tallyCompanyName].filter(Boolean).join(" Â· ")}</span>
             ) : null}
           </span>
           <PlugZap className={styles.tallyStatusIcon} aria-hidden="true" />

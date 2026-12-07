@@ -954,7 +954,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold text-[#1a1a1a]">
-                      {serverInstallationId ? "Company server · " + connectorMachineName(serverInstallationId) : selectedConnection.displayName}
+                      {serverInstallationId ? "Company server Â· " + connectorMachineName(serverInstallationId) : selectedConnection.displayName}
                     </h3>
                     <Badge
                       className={

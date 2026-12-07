@@ -41,3 +41,45 @@ test("Hanuman 437 uses the named direct copy when another copy lacks a seller", 
     assert.equal(purchaseCaseIdentity([named, other]).supplier, "Supplier pending");
   }
 });
+
+
+test("Hanuman 437 resolves via same-invoice copies with OCR-garbled buyer and direct E-Way Bill", () => {
+  const blankDirect = invoice("", "Bhuleshwar Steel and Alloys Pvt Ltd", "437");
+  const truncatedCopy = invoice("HANUMAN TRADING COMPANY", "Steel Ltd", "437");
+  const ocrMisreadCopy = {
+    type: "Invoice",
+    fields: { vendorName: "M/S Hanuman Trading Company", buyerName: "M/S Bhuwalka Steel and Alloys Pvt. Ltd.", invoiceNumber: "437" },
+  };
+  const directEWay = {
+    type: "E-Way Bill",
+    fields: { vendorName: "HANUMAN TRADING COMPANY", buyerName: "Bhuleshwar Steel and Alloys Pvt Ltd", referenceInvoiceNumber: "437" },
+  };
+  const motherBill = {
+    type: "Tax Invoice",
+    fields: { vendorName: "VRKP ISPAT PVT LTD", buyerName: "HANUMAN TRADING COMPANY", buyerGstin: "29AAGPS1868Q1ZO", invoiceNumber: "VI26Y-05719" },
+  };
+
+  assert.deepEqual(
+    purchaseCaseIdentity([blankDirect, directEWay, truncatedCopy, motherBill, ocrMisreadCopy]),
+    { supplier: "HANUMAN TRADING COMPANY", invoiceNumber: "437", title: "HANUMAN TRADING COMPANY / 437" }
+  );
+
+  assert.deepEqual(
+    purchaseCaseIdentity([blankDirect, directEWay, motherBill]),
+    { supplier: "HANUMAN TRADING COMPANY", invoiceNumber: "437", title: "HANUMAN TRADING COMPANY / 437" }
+  );
+
+  assert.deepEqual(
+    purchaseCaseIdentity([truncatedCopy, directEWay, motherBill]),
+    { supplier: "HANUMAN TRADING COMPANY", invoiceNumber: "437", title: "HANUMAN TRADING COMPANY / 437" }
+  );
+
+  const collidingUpstream = {
+    type: "Tax Invoice",
+    fields: { vendorName: "VRKP ISPAT PVT LTD", buyerName: "HANUMAN TRADING COMPANY", buyerGstin: "29AAGPS1868Q1ZO", invoiceNumber: "437" },
+  };
+  assert.equal(
+    purchaseCaseIdentity([blankDirect, directEWay, collidingUpstream]).title,
+    "HANUMAN TRADING COMPANY / 437"
+  );
+});

@@ -56,6 +56,14 @@ export type TallyPostingEwayBill = {
   vehicleType: string;
 };
 
+export type TallyPostingAdditionalCharge = {
+  id: string;
+  label: string;
+  amount: string;
+  gstRate: string;
+  ledgerName: string;
+};
+
 export type TallyPostingReview = {
   selectedInvoiceDocumentId: string;
   invoiceNumber: string;
@@ -75,6 +83,7 @@ export type TallyPostingReview = {
   freightAmount: string;
   freightGstRate: string;
   freightLedgerName: string;
+  additionalCharges?: TallyPostingAdditionalCharge[];
   tds194qLedgerName: string;
   tds194qRate: string;
   applyTds194q: boolean;
@@ -276,6 +285,8 @@ export type TallyPostingResponse = {
     buyerStateCode: string | null;
     basicAmount: string;
     freightAmount: string;
+    additionalChargesTotal?: string;
+    bookedAdditionalCharges?: Array<{ id: string; label: string; amount: string }>;
     gstTaxableAmount: string;
     cgstAmount: string;
     sgstAmount: string;
@@ -504,6 +515,7 @@ export function prepareLiveTallyCatalogue(
     review?.igstTdsLedgerName,
     review?.tcsLedgerName,
     review?.roundOffLedgerName,
+    ...(review?.additionalCharges ?? []).map((charge) => charge.ledgerName),
     ...(review?.lines ?? []).map((line) => line.purchaseLedgerName),
   ].filter((value): value is string => Boolean(value?.trim())).map(liveKey));
   const supplierName = liveKey(review?.supplierName);
@@ -617,6 +629,11 @@ export function prepareLiveTallyCatalogue(
   addCandidates(matching(/\b(cgst|central\s+tax)\b.*\btds\b|\btds\b.*\b(cgst|central\s+tax)\b/i), 12);
   addCandidates(matching(/\b(sgst|state\s+tax)\b.*\btds\b|\btds\b.*\b(sgst|state\s+tax)\b/i), 12);
   addCandidates(matching(/\b(igst|integrated\s+tax)\b.*\btds\b|\btds\b.*\b(igst|integrated\s+tax)\b/i), 12);
+  addCandidates(
+    matching(/\b(insurance|loading|unloading|packing|handling|weigh(?:ment|bridge)?)\b/i),
+    24,
+    (candidate) => Number(/\b(direct|indirect)\s+expenses?|purchase/i.test(candidate.identity)) * 4
+  );
   // Transporter parties also contain "transport", so rank expense/tax ledgers
   // (freight, inward, TDS) ahead of Sundry party ledgers before applying the cap.
   addCandidates(
@@ -719,6 +736,7 @@ export function prepareLiveTallyApprovalContext(
     review.igstTdsLedgerName,
     review.tcsLedgerName,
     review.roundOffLedgerName,
+    ...(review.additionalCharges ?? []).map((charge) => charge.ledgerName),
     ...review.lines.map((line) => line.purchaseLedgerName),
   ].filter(Boolean).map(liveKey));
   const selectedStockItemNames = new Set(

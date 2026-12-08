@@ -19,11 +19,19 @@ export type PurchaseCalculationLine = {
   taxRate?: string;
 };
 
+export type PurchaseAdditionalChargeInput = {
+  id: string;
+  label: string;
+  amount: string;
+  taxRate?: string;
+};
+
 export type PurchaseCalculationInput = {
   taxMode: PurchaseTaxMode;
   roundPurchaseAndGst?: boolean;
   defaultGstRate: string;
   lines: PurchaseCalculationLine[];
+  additionalCharges?: PurchaseAdditionalChargeInput[];
   freightAmount: string;
   freightGstRate: string;
   invoiceGstAmount: string;
@@ -118,12 +126,31 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
   let gstTaxable = 0;
 
   const freightInput = Math.max(0, purchaseMoneyPaise(input.freightAmount) ?? 0);
-  const rows = [...input.lines, { lineId: "", taxableAmount: purchaseFormatPaise(freightInput), taxRate: input.freightGstRate || "0" }];
-  const bases = rows.map(row => purchaseMoneyPaise(row.taxableAmount) ?? 0);
-  const rates = rows.map(row => purchaseRateBasisPoints(row.taxRate) ?? defaultRate);
+  const extraCharges = (input.additionalCharges ?? []).map((charge) => ({
+    id: charge.id,
+    label: charge.label,
+    paise: Math.max(0, purchaseMoneyPaise(charge.amount) ?? 0),
+    rate: purchaseRateBasisPoints(charge.taxRate) ?? defaultRate,
+  }));
+  const coreRows = [...input.lines, { lineId: "", taxableAmount: purchaseFormatPaise(freightInput), taxRate: input.freightGstRate || "0" }];
+  const extraRows = extraCharges.map((charge) => ({
+    lineId: "",
+    taxableAmount: purchaseFormatPaise(charge.paise),
+    taxRate: purchaseFormatPaise(charge.rate).replace(/\.00$/, ""),
+  }));
+  const rows = [...coreRows, ...extraRows];
+  const coreBases = coreRows.map(row => purchaseMoneyPaise(row.taxableAmount) ?? 0);
+  const extraBases = extraCharges.map(charge => charge.paise);
+  const bases = [...coreBases, ...extraBases];
+  const rates = [
+    ...coreRows.map(row => purchaseRateBasisPoints(row.taxRate) ?? defaultRate),
+    ...extraCharges.map(charge => charge.rate),
+  ];
   const taxes = bases.map((basis, i) => input.taxMode === "unknown" ? 0 : taxAmount(basis, rates[i]));
   const book = (amounts: number[]) => input.roundPurchaseAndGst ? roundTotalToRupees(amounts) : amounts;
-  const bookedBases = book(bases);
+  const bookedCoreBases = book(coreBases);
+  const bookedExtraBases = extraBases.map(amount => input.roundPurchaseAndGst ? Math.round(amount / 100) * 100 : amount);
+  const bookedBases = [...bookedCoreBases, ...bookedExtraBases];
   const central = taxes.map(amount => input.taxMode === "cgst_sgst" ? Math.round(amount / 2) : 0);
   // Each local GST head receives half of GST before whole-rupee rounding.
   // Splitting odd paise first can otherwise push only one head over 50 paise.
@@ -132,6 +159,12 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
   const sgstRows = input.roundPurchaseAndGst ? cgstRows : taxes.map((amount, i) => input.taxMode === "cgst_sgst" ? amount - central[i] : 0);
   const igstRows = book(taxes.map(amount => input.taxMode === "igst" ? amount : 0));
   const freight = bookedBases[input.lines.length];
+  const additionalChargesTotal = bookedExtraBases.reduce((sum, amount) => sum + amount, 0);
+  const bookedAdditionalCharges = extraCharges.map((charge, index) => ({
+    id: charge.id,
+    label: charge.label,
+    amount: purchaseFormatPaise(bookedExtraBases[index]),
+  }));
   const itemTaxes = rows.map((line, i) => {
     const basis = bookedBases[i], rate = rates[i];
     if (i < input.lines.length) basic += basis;
@@ -190,9 +223,9 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
   // only reconciles the invoice. The Tally voucher rounds the final payable
   // (after TDS) to the nearest rupee, like the client's manual entries.
   const invoiceRoundOff = sourceRoundOff !== null && sourceRoundOff !== 0 ? (confirmedRoundOff ?? sourceRoundOff) : 0;
-  const unroundedPayable = basic + freight + gst + tcs - withholdings;
+  const unroundedPayable = basic + freight + additionalChargesTotal + gst + tcs - withholdings;
   const roundOff = input.roundPurchaseAndGst ? 0 : Math.round(unroundedPayable / 100) * 100 - unroundedPayable;
-  const gross = basic + freight + gst + tcs + (input.roundPurchaseAndGst ? 0 : invoiceRoundOff);
+  const gross = basic + freight + additionalChargesTotal + gst + tcs + (input.roundPurchaseAndGst ? 0 : invoiceRoundOff);
   const payable = unroundedPayable + roundOff;
   const invoiceGst = purchaseMoneyPaise(input.invoiceGstAmount) ?? 0;
   const invoiceTotal = purchaseMoneyPaise(input.invoiceTotal) ?? 0;
@@ -212,6 +245,8 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
     calculationVersion: PURCHASE_CALCULATION_VERSION,
     basicAmount: purchaseFormatPaise(basic),
     freightAmount: purchaseFormatPaise(freight),
+    additionalChargesTotal: purchaseFormatPaise(additionalChargesTotal),
+    bookedAdditionalCharges,
     gstTaxableAmount: purchaseFormatPaise(gstTaxable),
     taxBuckets: buckets,
     itemTaxes,

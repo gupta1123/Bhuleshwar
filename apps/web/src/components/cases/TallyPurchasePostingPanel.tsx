@@ -324,6 +324,11 @@ function issueFieldChanged(
     const value = current[field];
     return typeof value === "string" && Boolean(value.trim()) && value !== checked[field];
   }
+  if (issue.code === "ADDITIONAL_CHARGE_LEDGER_REQUIRED" && issue.lineId) {
+    const beforeCharge = (checked.additionalCharges ?? []).find((charge) => charge.id === issue.lineId);
+    const afterCharge = (current.additionalCharges ?? []).find((charge) => charge.id === issue.lineId);
+    return Boolean(afterCharge?.ledgerName?.trim()) && afterCharge?.ledgerName !== beforeCharge?.ledgerName;
+  }
   const lineFields = ISSUE_LINE_FIELDS[issue.code];
   if (!lineFields || !issue.lineId) return false;
   const before = checked.lines.find((line) => line.lineId === issue.lineId);
@@ -2259,11 +2264,26 @@ export function TallyPurchasePostingPanel({
     }
     return String(Math.abs(Number((printed || "0").replace(/,/g, ""))) || 0);
   };
+  const liveAdditionalCharges = review.additionalCharges ?? [];
+  const liveAdditionalChargesBasis = liveAdditionalCharges.reduce(
+    (sum, charge) => sum + Math.max(0, Number(String(charge.amount ?? "").replace(/,/g, "")) || 0),
+    0
+  );
+  const liveLinesBasis = review.lines.reduce(
+    (sum, line) => sum + Math.max(0, Number(String(line.taxableAmount ?? "").replace(/,/g, "")) || 0),
+    0
+  );
   const liveCoreCalculation = calculatePurchaseVoucher({
     roundPurchaseAndGst: review.roundPurchaseAndGst,
     taxMode: localTaxMode,
     defaultGstRate: review.gstRate,
     lines: review.lines.map((line) => ({ lineId: line.lineId, taxableAmount: line.taxableAmount, taxRate: line.taxRate || review.gstRate })),
+    additionalCharges: liveAdditionalCharges.map((charge) => ({
+      id: charge.id,
+      label: charge.label,
+      amount: charge.amount,
+      taxRate: charge.gstRate || review.gstRate,
+    })),
     freightAmount: review.freightAmount,
     freightGstRate: review.freightGstRate,
     invoiceGstAmount: payload.source?.invoiceTaxAmount ?? "",
@@ -2279,7 +2299,7 @@ export function TallyPurchasePostingPanel({
     confirmedRoundOffAmount: review.roundOffAmount,
     tcsAmount: tcsEnabled ? review.tcsAmount : "0",
     tds194qEnabled: review.applyTds194q,
-    tds194qBasisAmount: review.tds194qBasisAmount,
+    tds194qBasisAmount: review.tds194qBasisAmount || (liveAdditionalChargesBasis > 0 ? (liveLinesBasis + liveAdditionalChargesBasis).toFixed(2) : ""),
     tds194qRate: review.tds194qRate,
     tds194qRounding: review.tds194qRounding,
     transportTdsEnabled: payload.accountingSettings.transporterTdsEnabled && review.applyTransportTds,
@@ -2409,6 +2429,12 @@ export function TallyPurchasePostingPanel({
     Number(calculation?.freightAmount || 0)
       ? { ledger: review.freightLedgerName || "Freight inward", rate: review.freightGstRate, amount: calculation?.freightAmount }
       : null,
+    ...liveAdditionalCharges.map((charge, index) => {
+      const bookedAmount = calculation?.bookedAdditionalCharges?.[index]?.amount ?? charge.amount;
+      return Number(bookedAmount || 0) > 0
+        ? { ledger: charge.ledgerName || charge.label, rate: "", amount: bookedAmount }
+        : null;
+    }),
     // TDS lines sit above the GST lines (client request); GST then TCS and round-off.
     purchaseGoodsTdsActive
       ? { ledger: review.tds194qLedgerName || "Purchase TDS", rate: review.tds194qRate, amount: calculation?.tds194qAmount, credit: true }
@@ -3134,6 +3160,29 @@ export function TallyPurchasePostingPanel({
                       <div className="pt-1 text-xs font-semibold text-slate-400">Charge</div>
                     </div>
                   ) : null}
+
+                  {liveAdditionalCharges.map((charge, chargeIndex) => {
+                    const bookedChargeAmount = calculation?.bookedAdditionalCharges?.[chargeIndex]?.amount ?? charge.amount;
+                    const updateCharge = (patch: Partial<typeof charge>) => {
+                      const next = liveAdditionalCharges.map((entry, idx) =>
+                        idx === chargeIndex ? { ...entry, ...patch } : entry
+                      );
+                      updateReview("additionalCharges", next);
+                    };
+                    return (
+                      <div key={charge.id || chargeIndex} className="grid grid-cols-[100px_105px_95px_100px_minmax(200px,1fr)_72px] items-center gap-2 border-t border-slate-100 px-3 py-2">
+                        <div>
+                          <div className="text-xs font-semibold text-slate-900">{charge.label}</div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">Taxable charge</div>
+                        </div>
+                        <Field disabled={locked} label="GST rate %" onChange={(value) => updateCharge({ gstRate: value })} value={charge.gstRate || review.gstRate} />
+                        <div className="pt-1 text-xs text-slate-700">{moneyOrMissing(charge.amount)}</div>
+                        <Field disabled={locked} label={`${charge.label} amount`} onChange={(value) => updateCharge({ amount: value })} value={charge.amount} />
+                        <MasterCombobox {...masterContext} compact hideLabel id={`field-charge-ledger-${chargeIndex}`} disabled={masterSelectionDisabled} emptyMessage="No live Tally ledger is available." issues={scopeIssues("tax", ["ADDITIONAL_CHARGE_LEDGER_REQUIRED"]).filter((issue) => !issue.lineId || issue.lineId === charge.id)} label={`${charge.label} ledger`} onChange={(value) => updateCharge({ ledgerName: value })} options={ledgerOptions} suggestedNames={charge.ledgerName ? [charge.ledgerName] : []} value={charge.ledgerName} />
+                        <div className="pt-1 text-xs font-semibold text-slate-500">{money(bookedChargeAmount)}</div>
+                      </div>
+                    );
+                  })}
 
                   {calculation?.taxMode === "cgst_sgst" ? (
                     <>

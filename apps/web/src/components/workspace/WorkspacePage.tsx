@@ -1114,7 +1114,7 @@ export function WorkspacePage() {
 
   const handleAnalyzeRequest = () => {
     if (!hasUploads || draftCaseStatus === "saving") return;
-    void startStandardAnalysis(comparisonOptions);
+    void startSmartSplitAnalysis(comparisonOptions);
   };
 
   const handleSmartSplitAnalyzeRequest = () => {

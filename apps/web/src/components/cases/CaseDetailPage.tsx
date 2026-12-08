@@ -1287,7 +1287,7 @@ function CaseDetailPageContent({ caseId }: { caseId: string }) {
   const [analysisStage, setAnalysisStage] = useState<string | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [analysisOptionsOpen, setAnalysisOptionsOpen] = useState(false);
-  const [pendingAnalysisMode, setPendingAnalysisMode] = useState<CaseAnalysisMode>("standard");
+  const [pendingAnalysisMode, setPendingAnalysisMode] = useState<CaseAnalysisMode>("smart_split");
   const [draftFileStatus, setDraftFileStatus] = useState<"idle" | "saving" | "error">("idle");
   const [draftFileError, setDraftFileError] = useState<string | null>(null);
   const [decisionStatus, setDecisionStatus] = useState<"idle" | "updating" | "error">("idle");
@@ -1931,7 +1931,7 @@ function CaseDetailPageContent({ caseId }: { caseId: string }) {
 
   async function handleAnalyzeDraftCase(
     comparisonOptions: ComparisonOptions,
-    analysisMode: CaseAnalysisMode = "standard"
+    analysisMode: CaseAnalysisMode = "smart_split"
   ) {
     if (!detail || detail.files.length === 0 || draftFileStatus === "saving") return;
 
@@ -2265,7 +2265,7 @@ function CaseDetailPageContent({ caseId }: { caseId: string }) {
                     disabled={detail.files.length === 0 || draftFileStatus === "saving"}
                     className="flex-1 rounded-2xl bg-[#1a1a1a] px-8 py-6 text-base font-medium text-white shadow-lg shadow-[#1a1a1a]/15 hover:bg-[#2d2d2d] transition-transform hover:scale-[1.02]"
                     onClick={() => {
-                      setPendingAnalysisMode("standard");
+                      setPendingAnalysisMode("smart_split");
                       setAnalysisOptionsOpen(true);
                     }}
                   >
@@ -2887,7 +2887,7 @@ function CaseDetailPageContent({ caseId }: { caseId: string }) {
                   type="button"
                   className={styles.reviewButton}
                   onClick={() => {
-                    setPendingAnalysisMode("standard");
+                    setPendingAnalysisMode("smart_split");
                     setAnalysisOptionsOpen(true);
                   }}
                 >
@@ -3597,7 +3597,7 @@ function CaseDetailPageContent({ caseId }: { caseId: string }) {
                         <Button
                           className="mt-4 h-10 w-full bg-rose-600 font-medium text-white shadow-sm hover:bg-rose-700"
                           onClick={() => {
-                            setPendingAnalysisMode("standard");
+                            setPendingAnalysisMode("smart_split");
                             setAnalysisOptionsOpen(true);
                           }}
                         >

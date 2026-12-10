@@ -919,7 +919,7 @@ test("Purchase vouchers use Tally's item-invoice envelope and allocation tags", 
       { kind: "sgst", name: "Input ITC SGST 9%", amount: 22590 },
     ],
     withholdings: [
-      { kind: "tds_194q", name: "TDS Payable @ 0.10% (194Q)", rate: "0.10", amount: 250 },
+      { kind: "tds_194q", name: "TDS Payable @ 0.10% (194Q)", rate: "0.10", amount: 250, rounding: "nearest_rupee" },
       { kind: "transport_tds", name: "Tds on Goods Transport", rate: "0.10", amount: 10 },
       { kind: "cgst_tds", name: "CGST TDS PAYABLE 1%", rate: "1", amount: 2500 },
       { kind: "sgst_tds", name: "SGST TDS PAYABLE 1%", rate: "1", amount: 2500 },
@@ -954,7 +954,7 @@ test("Purchase vouchers use Tally's item-invoice envelope and allocation tags", 
   assert.match(xml, /<LEDGERNAME>Vertex Industrial Supplies<\/LEDGERNAME>[\s\S]*?<ISDEEMEDPOSITIVE>No<\/ISDEEMEDPOSITIVE><AMOUNT>292500\.00<\/AMOUNT>/);
   assert.match(
     xml,
-    /<BASICRATEOFINVOICETAX\.LIST TYPE="Number"><BASICRATEOFINVOICETAX>-0\.10<\/BASICRATEOFINVOICETAX><\/BASICRATEOFINVOICETAX\.LIST><ROUNDTYPE\/><LEDGERNAME>TDS Payable @ 0\.10% \(194Q\)<\/LEDGERNAME>/
+    /<BASICRATEOFINVOICETAX\.LIST TYPE="Number"><BASICRATEOFINVOICETAX>-0\.10<\/BASICRATEOFINVOICETAX><\/BASICRATEOFINVOICETAX\.LIST><ROUNDTYPE>Normal Rounding<\/ROUNDTYPE><ROUNDLIMIT> 1<\/ROUNDLIMIT><LEDGERNAME>TDS Payable @ 0\.10% \(194Q\)<\/LEDGERNAME>/
   );
   assert.match(
     xml,

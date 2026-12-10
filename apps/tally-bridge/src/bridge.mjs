@@ -889,6 +889,9 @@ function buildLedgerEntryXml({
   isDebit,
   isPartyLedger = false,
   invoiceRate = null,
+  // Tally recalculates a rate line when the voucher is edited; without this it
+  // puts the paise back on a deduction that was rounded to the rupee.
+  invoiceRounding = null,
   bankAllocation = null,
   billAllocations = null,
   listTag = "ALLLEDGERENTRIES.LIST",
@@ -906,7 +909,9 @@ function buildLedgerEntryXml({
         '<BASICRATEOFINVOICETAX.LIST TYPE="Number">',
         `<BASICRATEOFINVOICETAX>${(-Math.abs(numericInvoiceRate)).toFixed(2)}</BASICRATEOFINVOICETAX>`,
         "</BASICRATEOFINVOICETAX.LIST>",
-        "<ROUNDTYPE/>",
+        invoiceRounding === "nearest_rupee"
+          ? "<ROUNDTYPE>Normal Rounding</ROUNDTYPE><ROUNDLIMIT> 1</ROUNDLIMIT>"
+          : "<ROUNDTYPE/>",
       ].join("")
     : "";
   return [
@@ -1419,6 +1424,14 @@ function buildAttachDocumentsAddOnXml(payload) {
 // the client books it (their exported voucher): details filled in, but Tally's
 // e-way bill applicability left at No, since the supplier generated it.
 // The consignee (To) is the company's own address, read from Tally.
+// Tally's e-way bill keeps only Address1 and Address2 and drops further lines,
+// so every saved line after the first goes into Address2.
+function ewayAddressLines(lines) {
+  if (lines.length <= 2) return lines;
+  const rest = lines.slice(1).reduce((joined, line) => `${joined}${/[,;.]$/.test(joined) ? "" : ","} ${line}`);
+  return [lines[0], rest];
+}
+
 function buildPurchaseEwayBillXml(ewayBill) {
   const number = String(ewayBill?.number || "").replace(/\D/g, "");
   const date = /^\d{4}-\d{2}-\d{2}/.test(String(ewayBill?.date || "")) ? toIsoLikeDate(ewayBill.date) : "";
@@ -1435,7 +1448,7 @@ function buildPurchaseEwayBillXml(ewayBill) {
     "<ISEWAYBILLAPPLICABLE>No</ISEWAYBILLAPPLICABLE>",
     "<OVRDNEWAYBILLAPPLICABILITY>No</OVRDNEWAYBILLAPPLICABILITY>",
     "<EWAYBILLDETAILS.LIST>",
-    ewayBill.fromAddress ? `<CONSIGNORADDRESS.LIST TYPE="String"><CONSIGNORADDRESS>${value(ewayBill.fromAddress)}</CONSIGNORADDRESS></CONSIGNORADDRESS.LIST>` : "",
+    ewayBill.fromAddress?.length ? `<CONSIGNORADDRESS.LIST TYPE="String">${[ewayBill.fromAddress].flat().map(line=>`<CONSIGNORADDRESS>${value(line)}</CONSIGNORADDRESS>`).join("")}</CONSIGNORADDRESS.LIST>` : "",
     toAddress?.length ? `<CONSIGNEEADDRESS.LIST TYPE="String">${(Array.isArray(toAddress)?toAddress:[toAddress]).map(line=>`<CONSIGNEEADDRESS>${value(line)}</CONSIGNEEADDRESS>`).join("")}</CONSIGNEEADDRESS.LIST>` : "",
     `<BILLDATE>${date}</BILLDATE>`,
     "<DOCUMENTTYPE>Tax Invoice</DOCUMENTTYPE>",
@@ -1467,6 +1480,15 @@ function buildPurchaseEwayBillXml(ewayBill) {
   ].join("");
 }
 
+// A master's own name is the NAME attribute of its opening tag. Reading a <NAME>
+// element first picks up <NAME.LIST> and matches nothing.
+function findNamedMaster(xml, tagName, name) {
+  const wanted = String(name || "").replace(/\s+/g, " ").trim().toLowerCase();
+  return extractBlocks(xml, tagName).find((block) =>
+    String(getAttribute(block, "NAME") || "").toLowerCase() === wanted
+  );
+}
+
 // The company's own mailing address from Tally, for the e-way bill consignee.
 function companyRegistrationNumbers(xml) {
   const values = ["GSTREGNUMBER", "GSTREGISTRATIONNUMBER", "GSTIN", "PARTYGSTIN"]
@@ -1481,20 +1503,14 @@ async function readCompanyAddress(tallyUrl, companyName) {
   const xml = await exportTallyCollection(tallyUrl, {
     collectionName: "Kalika Company Address",
     tallyType: "Company",
-    fetchFields: "Name,Address,PinCode,StateName,CountryName,GSTRegistrationNumber,GSTIN,PartyGSTIN,GSTRegNumber",
+    fetchFields: "Name,BasicCompanyFormalName,_Address1,_Address2,_Address3,_Address4,_Address5,PinCode,StateName,CountryName,GSTRegistrationNumber,GSTIN,PartyGSTIN,GSTRegNumber",
     companyName,
     timeoutMs: 8_000,
   });
-  const block = extractBlocks(xml, "COMPANY").find((candidate) =>
-    String(getTagText(candidate, "NAME") || getAttribute(candidate, "NAME") || "").trim().toLowerCase() === String(companyName || "").trim().toLowerCase()
-  );
-  // Exact <ADDRESS> lines only (not the enclosing <ADDRESS.LIST>).
-  const address = block
-    ? [...block.matchAll(/<ADDRESS(?:\s[^>]*)?>([\s\S]*?)<\/ADDRESS>/gi)]
-        .map((match) => cleanXmlText(match[1]).trim()).filter(Boolean)
-    : "";
+  const block = findNamedMaster(xml, "COMPANY", companyName);
   const result = block ? {
-    address,
+    mailingName: getTagText(block, "BASICCOMPANYFORMALNAME") || "",
+    address: [1, 2, 3, 4, 5].map((line) => getTagText(block, `_ADDRESS${line}`) || "").filter(Boolean),
     pincode: getTagText(block, "PINCODE") || "",
     state: getTagText(block, "STATENAME") || "",
     country: getTagText(block, "COUNTRYNAME") || "",
@@ -1526,12 +1542,11 @@ async function readPartyMailing(tallyUrl, companyName, ledgerName) {
     filterNames: ["KalikaPartyByName"],
     timeoutMs: 8_000,
   });
-  const block = extractBlocks(xml, "LEDGER").find((candidate) =>
-    String(getTagText(candidate, "NAME") || getAttribute(candidate, "NAME") || "").trim().toLowerCase() === name.toLowerCase()
-  );
+  const block = findNamedMaster(xml, "LEDGER", name);
   if (!block) return null;
   return {
     mailingName: getTagText(block, "MAILINGNAME") || name,
+    pincode: getTagText(block, "PINCODE") || "",
     gstin: getTagText(block, "PARTYGSTIN") || "",
     state: getTagText(block, "LEDSTATENAME") || "",
     country: getTagText(block, "COUNTRYNAME") || "",
@@ -1555,10 +1570,12 @@ function buildPurchasePartyHeaderXml(header) {
     tag("COUNTRYOFRESIDENCE", header.partyCountry),
     tag("PLACEOFSUPPLY", header.placeOfSupply),
     lines("ADDRESS.LIST", "ADDRESS", header.partyAddress),
+    tag("PARTYPINCODE", header.partyPincode),
     tag("CMPGSTIN", header.companyGstin),
     tag("CMPGSTSTATE", header.companyState),
     tag("BASICBUYERNAME", header.companyName),
-    tag("CONSIGNEEMAILINGNAME", header.companyName),
+    tag("CONSIGNEEMAILINGNAME", header.companyMailingName || header.companyName),
+    tag("CONSIGNEEPINCODE", header.companyPincode),
     tag("CONSIGNEEGSTIN", header.companyGstin),
     tag("CONSIGNEESTATENAME", header.companyState),
     tag("CONSIGNEECOUNTRYNAME", header.companyCountry),
@@ -1692,6 +1709,7 @@ function buildPurchaseVoucherXml(payload, fallbackCompanyName) {
         // Item side on the invoice, so Tally subtracts it from the bill total.
         deemedPositive: true,
         invoiceRate: deduction?.rate,
+        invoiceRounding: deduction?.rounding,
         listTag: "LEDGERENTRIES.LIST",
       }));
     }
@@ -2359,11 +2377,12 @@ function purchaseVoucherReadbackComparison(voucher, payload, options = {}) {
     for(const key of keys){
       if(expected[key]==null || String(expected[key]).trim()==="")continue;
       const date=/date$/i.test(key);
-      const normal=value=>date?normalizeTallyDate(value):String(value??"").replace(/\s+/g," ").trim().toLowerCase();
+      const normal=value=>date?normalizeTallyDate(value):[value??""].flat().join(", ").replace(/\s+/g," ").trim().toLowerCase();
       if(normal(expected[key])!==normal(actual?.[key]))differences.push(`${label} ${key} was not preserved on the Tally voucher.`);
     }
   };
-  if(payload?.ewayBill?.record)compareFields("E-way bill",payload.ewayBill,voucher?.ewayBill,["number","date","fromAddress","toAddress","fromPlace","toPlace","fromPincode","toPincode","fromState","toState","consignorName","consigneeName","consignorGstin","consigneeGstin","transporterName","transporterId","documentNumber","documentDate","vehicleNumber","transportMode","vehicleType","distanceKm","consolidatedNumber","consolidatedDate"]);
+  const fromTallyMasters=["fromAddress","toAddress","fromPincode","toPincode","consignorName","consigneeName"];
+  if(payload?.ewayBill?.record)compareFields("E-way bill",payload.ewayBill,voucher?.ewayBill,["number","date","fromAddress","toAddress","fromPlace","toPlace","fromPincode","toPincode","fromState","toState","consignorName","consigneeName","consignorGstin","consigneeGstin","transporterName","transporterId","documentNumber","documentDate","vehicleNumber","transportMode","vehicleType","distanceKm","consolidatedNumber","consolidatedDate"].filter(key=>payload.partyHeader||!fromTallyMasters.includes(key)));
   compareFields("Receipt details",payload?.partyDetails,voucher?.partyDetails,["receiptNote","receiptNoteDate","receiptDocNo","carrierName","destination","lrNumber","lrDate","otherReferences","dispatchedThrough","motorVehicleNo","paymentTerms","termsOfDelivery"]);
   compareFields("Party details",payload?.partyHeader,voucher?.partyHeader,["partyMailingName","partyGstin","partyState","partyCountry","placeOfSupply","companyName","companyGstin","companyState","companyCountry"]);
   for(const key of ["partyAddress","companyAddress"]){
@@ -2822,12 +2841,30 @@ async function postPurchaseVoucher(tallyUrl, payload, companyName, options = {})
   if (payload?.buyerGstin && companyAddress?.gstin && normalizeLooseName(payload.buyerGstin) !== normalizeLooseName(companyAddress.gstin)) {
     throw new Error("The reviewed buyer GSTIN does not match the selected Tally company. Select the correct company before posting.");
   }
-  if (payload?.ewayBill && companyAddress) {
-    postingPayload = { ...numberedPayload, ewayBill: { ...payload.ewayBill, consignee: { address: payload.ewayBill.toAddress ? [payload.ewayBill.toAddress] : companyAddress.address, name: payload.ewayBill.consigneeName || companyName, place: payload.ewayBill.toPlace || companyAddress.place, pincode: payload.ewayBill.toPincode || companyAddress.pincode, state: payload.ewayBill.toState || companyAddress.state } } };
-  }
-  // Supplier mailing name/GSTIN/state and the company's own details go in the voucher
-  // header; the e-way bill and Party Details screens read them from there.
+  // Addresses and mailing names are the ones saved in Tally, on both the Party
+  // Details and e-way screens. The e-way bill's own text is used only when
+  // Tally has nothing saved.
   const partyMailing = await readPartyMailing(tallyUrl, companyName, payload?.supplierLedgerName).catch(() => null);
+  const partyAddress = partyMailing?.address?.length ? partyMailing.address : payload?.ewayBill?.fromAddress ? [payload.ewayBill.fromAddress] : [];
+  const ownAddress = companyAddress.address.length ? companyAddress.address : payload?.ewayBill?.toAddress ? [payload.ewayBill.toAddress] : [];
+  const partyPincode = partyMailing?.pincode || payload?.ewayBill?.fromPincode;
+  const ownPincode = companyAddress.pincode || payload?.ewayBill?.toPincode;
+  if (payload?.ewayBill) {
+    postingPayload = {
+      ...numberedPayload,
+      ewayBill: {
+        ...payload.ewayBill,
+        consignorName: partyMailing?.mailingName || payload.ewayBill.consignorName,
+        fromAddress: ewayAddressLines(partyAddress),
+        fromPincode: partyPincode,
+        consigneeName: companyAddress.mailingName || payload.ewayBill.consigneeName || companyName,
+        toState: payload.ewayBill.toState || companyAddress.state,
+        toAddress: ewayAddressLines(ownAddress),
+        toPincode: ownPincode,
+      },
+    };
+  }
+  // The Party Details screen reads these from the voucher header.
   postingPayload = {
     ...postingPayload,
     partyHeader: {
@@ -2835,13 +2872,16 @@ async function postPurchaseVoucher(tallyUrl, payload, companyName, options = {})
       partyGstin: partyMailing?.gstin || payload?.supplierGstin,
       partyState: partyMailing?.state || payload?.ewayBill?.fromState,
       partyCountry: partyMailing?.country || "India",
-      partyAddress: partyMailing?.address?.length ? partyMailing.address : payload?.ewayBill?.fromAddress ? [payload.ewayBill.fromAddress] : [],
-      placeOfSupply: companyAddress?.state || payload?.ewayBill?.toState,
+      partyAddress,
+      partyPincode,
+      placeOfSupply: companyAddress.state || payload?.ewayBill?.toState,
       companyName,
-      companyGstin: companyAddress?.gstin || payload?.buyerGstin,
-      companyState: companyAddress?.state || payload?.ewayBill?.toState,
-      companyCountry: companyAddress?.country || "India",
-      companyAddress: companyAddress?.address?.length ? companyAddress.address : payload?.ewayBill?.toAddress ? [payload.ewayBill.toAddress] : [],
+      companyMailingName: companyAddress.mailingName || companyName,
+      companyGstin: companyAddress.gstin || payload?.buyerGstin,
+      companyState: companyAddress.state || payload?.ewayBill?.toState,
+      companyCountry: companyAddress.country || "India",
+      companyAddress: ownAddress,
+      companyPincode: ownPincode,
     },
   };
   let xml = buildPurchaseVoucherXml(postingPayload, companyName);
@@ -7642,6 +7682,12 @@ async function runCommand(config, command, options = {}) {
           if (active?.companyGuid === command.identity?.companyGuid && active?.financialYear === command.identity?.financialYear) {
             const company = await readCompanyAddress(config.tallyUrl, active.companyName).catch(() => null);
             response.result.companyGstin = company?.gstin || null;
+            // What a posting would put on the voucher, so an address problem can
+            // be checked without posting anything.
+            const mailing = (master) => master
+              ? { mailingName: master.mailingName, address: master.address, pincode: master.pincode } : null;
+            response.result.companyMailing = mailing(company);
+            if (value) response.result.supplierMailing = mailing(await readPartyMailing(config.tallyUrl, active.companyName, value).catch(() => null));
           }
         }
         install = response.install;
@@ -9986,6 +10032,7 @@ export {
   adoptHeartbeatIdentity,
   buildRequestedLedgerFormula,
   buildPurchaseVoucherXml,
+  postPurchaseVoucher,
   cashDiscountFinancialYearRange,
   deleteConfig,
   disconnectBridge,
@@ -10012,6 +10059,7 @@ export {
   purchaseVoucherFinancialYearRange,
   purchaseVoucherReadbackComparison,
   readCompanyAddress,
+  readPartyMailing,
   parseMasterCollection,
   parseNativeLedgerRegistrationXml,
   exportNativeLedgerGstRegistrations,

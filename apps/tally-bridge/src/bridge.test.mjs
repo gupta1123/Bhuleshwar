@@ -1400,9 +1400,9 @@ test("purchase vouchers record the supplier e-way bill as reference, like the cl
   assert.match(withParty, /<BILLOFLADINGNO>LR\/4417<\/BILLOFLADINGNO><BILLOFLADINGDATE>20261025<\/BILLOFLADINGDATE><BASICSHIPVESSELNO>MH31DK4821<\/BASICSHIPVESSELNO>/);
   assert.match(withParty, /<BASICDUEDATEOFPYMT>30 days from invoice<\/BASICDUEDATEOFPYMT><BASICORDERREF>BPO\/26-27\/0221<\/BASICORDERREF><BASICORDERTERMS>To-Pay<\/BASICORDERTERMS>/);
   assert.doesNotMatch(buildPurchaseVoucherXml(payload, payload.companyName), /BASICSHIPPEDBY|BILLOFLADING/);
-  // Carrier name is the voucher-level TRANSPORTERNAME; the receipt note is a list with its date.
+  // Carrier name is the voucher-level EICHECKPOST; the receipt note is a list with its date.
   const withNote = buildPurchaseVoucherXml({ ...payload, partyDetails: { carrierName: "Kedar Transport Co", receiptNote: "WS-90114", receiptNoteDate: "2026-10-24" } }, payload.companyName);
-  assert.match(withNote, /<INVOICEDELNOTES\.LIST><BASICSHIPPINGDATE>20261024<\/BASICSHIPPINGDATE><BASICSHIPDELIVERYNOTE>WS-90114<\/BASICSHIPDELIVERYNOTE><\/INVOICEDELNOTES\.LIST><TRANSPORTERNAME>Kedar Transport Co<\/TRANSPORTERNAME>/);
+  assert.match(withNote, /<INVOICEDELNOTES\.LIST><BASICSHIPPINGDATE>20261024<\/BASICSHIPPINGDATE><BASICSHIPDELIVERYNOTE>WS-90114<\/BASICSHIPDELIVERYNOTE><\/INVOICEDELNOTES\.LIST><EICHECKPOST>Kedar Transport Co<\/EICHECKPOST>/);
   // Party and company identity go in the header, where the e-way and Party Details screens read them.
   const withHeader = buildPurchaseVoucherXml({ ...payload, partyHeader: { partyMailingName: "Vidarbha Iron Resources", partyGstin: "27AAEFV7421L1ZT",
     partyState: "Maharashtra", partyCountry: "India", partyAddress: ["MIDC Hingna, Nagpur"], placeOfSupply: "Maharashtra", companyName: "Solution Nyx",

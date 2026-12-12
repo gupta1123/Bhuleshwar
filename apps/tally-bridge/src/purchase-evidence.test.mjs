@@ -98,3 +98,12 @@ test('posting uses the spelling saved in Tally when the app squeezed double spac
  assert.match(xml,/<PARTYLEDGERNAME>Trader  Metals</);assert.match(xml,/<STOCKITEMNAME>Steel  Rod</);assert.match(xml,/<LEDGERNAME>Steel  Purchase</);
  assert.doesNotMatch(xml,/<(PARTYLEDGERNAME|LEDGERNAME|STOCKITEMNAME)>(Steel Purchase|Steel Rod|Trader Metals)</);
 });
+
+test("e-way transporter cannot mask a missing receipt carrier", () => {
+  const xml = buildPurchaseVoucherXml(payload, payload.companyName);
+  assert.match(xml, /<EICHECKPOST>Road Carrier<\/EICHECKPOST>/);
+  const [voucher] = parseVoucherCollection(xml.replace("<EICHECKPOST>Road Carrier</EICHECKPOST>", ""));
+  assert.equal(voucher.ewayBill.transporterName, "Road Carrier");
+  assert.ok(!voucher.partyDetails.carrierName);
+  assert.ok(evidenceDiffs(voucher).some(message => /carrierName/i.test(message)));
+});

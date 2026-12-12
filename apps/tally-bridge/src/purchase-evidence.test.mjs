@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readPartyMailing,buildPurchaseVoucherXml,parseVoucherCollection,purchaseVoucherReadbackComparison,readCompanyAddress,verifyPurchaseVoucherInTally} from './bridge.mjs';
+import {readPartyMailing,buildPurchaseVoucherXml,parseVoucherCollection,purchaseVoucherReadbackComparison,readCompanyAddress,verifyPurchaseVoucherInTally,postPurchaseVoucher} from './bridge.mjs';
 const payload={companyName:'Final Steel',voucherDate:'2026-11-10',supplierInvoiceDate:'2026-11-10',supplierInvoiceNumber:'INV/1001',supplierLedgerName:'Trader Metals',finalPayableAmount:'1180',items:[{stockItemName:'Steel',purchaseLedgerName:'Steel Purchase',hsn:'72044900',quantity:'1',unit:'MT',rate:'1000',taxableAmount:'1000'}],charges:[{kind:'igst',name:'Input IGST',amount:'180'}],withholdings:[],
  ewayBill:{record:true,number:'123456789012',date:'2026-11-10',consolidatedNumber:'987654321098',consolidatedDate:'2026-11-10',fromAddress:'Factory Road, Nagpur',toAddress:'Branch Road, Chakan',fromPlace:'Nagpur',toPlace:'Chakan',fromPincode:'440001',toPincode:'410501',fromState:'Maharashtra',toState:'Maharashtra',consignorName:'Trader Metals',consignorGstin:'27AAAAA0000A1Z5',consigneeName:'Final Steel Branch',consigneeGstin:'27CCCCC0000C1Z5',transporterName:'Road Carrier',transporterId:'27DDDDD0000D1Z5',documentNumber:'LR/1',documentDate:'2026-11-09',vehicleNumber:'MH12AB1234',vehicleType:'Regular',transportMode:'1 - Road',distanceKm:'500'},
  partyDetails:{receiptNote:'RN/1',receiptNoteDate:'2026-11-10',receiptDocNo:'RD/1',carrierName:'Road Carrier',destination:'Chakan',lrNumber:'LR/1',lrDate:'2026-11-09',otherReferences:'PO/1',dispatchedThrough:'Road Carrier',motorVehicleNo:'MH12AB1234',paymentTerms:'30 days',termsOfDelivery:'To pay'},
@@ -75,4 +75,26 @@ test('supplier mailing is read from a ledger that also lists its name inside NAM
  t.mock.method(globalThis,'fetch',async()=>new Response('<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DESC><CMPINFO><LEDGER>1</LEDGER></CMPINFO></DESC><DATA><COLLECTION><LEDGER NAME="Acme Ferrocast (Cr.)"><ADDRESS.LIST TYPE="String"><ADDRESS>Gat No 1</ADDRESS><ADDRESS>Pune</ADDRESS></ADDRESS.LIST><PINCODE>412105</PINCODE><MAILINGNAME>Acme Ferrocast</MAILINGNAME><LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>Acme Ferrocast (Cr.)</NAME></NAME.LIST></LANGUAGENAME.LIST></LEDGER></COLLECTION></DATA></BODY></ENVELOPE>'));
  const party=await readPartyMailing('http://party-reader-test:9000','Final Steel','Acme Ferrocast (Cr.)');
  assert.deepEqual(party.address,['Gat No 1','Pune']);assert.equal(party.pincode,'412105');assert.equal(party.mailingName,'Acme Ferrocast');
+});
+
+test('posting uses the spelling saved in Tally when the app squeezed double spaces',async(t)=>{
+ const ledgers=['Trader  Metals','Steel  Purchase'];
+ const envelope=(rows)=>new Response('<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>'+rows+'</COLLECTION></DATA></BODY></ENVELOPE>');
+ const master=(tag,name)=>'<'+tag+' NAME="'+name+'"><NAME>'+name+'</NAME></'+tag+'>';
+ // Like Tally, a filtered read returns a master only for its exact saved name.
+ const matching=(body,tag,names)=>names.filter(name=>body.includes(name)).map(name=>master(tag,name)).join('');
+ t.mock.method(globalThis,'fetch',async(_url,options)=>{
+  const body=String(options.body);
+  if(body.includes('Import Data'))return new Response('<RESPONSE><LINEERROR>stop here</LINEERROR><ERRORS>1</ERRORS></RESPONSE>');
+  if(body.includes('Kalika Saved Ledger Names'))return envelope(ledgers.map(name=>master('LEDGER',name)).join(''));
+  if(body.includes('Kalika Saved StockItem Names'))return envelope(master('STOCKITEM','Steel  Rod'));
+  if(body.includes('Kalika Validate Purchase Ledgers'))return envelope(matching(body,'LEDGER',ledgers));
+  if(body.includes('Kalika Validate Purchase Stock'))return envelope(matching(body,'STOCKITEM',['Steel  Rod']));
+  if(body.includes('<TYPE>Company</TYPE>'))return envelope(master('COMPANY','Spacing Steel'));
+  return envelope('');
+ });
+ const {xml}=await postPurchaseVoucher('http://spacing-test:9000',{companyName:'Spacing Steel',voucherDate:'2026-11-10',supplierInvoiceDate:'2026-11-10',supplierInvoiceNumber:'INV/9',supplierLedgerName:'Trader Metals',finalPayableAmount:'1000',
+  items:[{stockItemName:'Steel Rod',purchaseLedgerName:'Steel Purchase',hsn:'7207',quantity:'1',unit:'MT',rate:'1000',taxableAmount:'1000'}]},'Spacing Steel');
+ assert.match(xml,/<PARTYLEDGERNAME>Trader  Metals</);assert.match(xml,/<STOCKITEMNAME>Steel  Rod</);assert.match(xml,/<LEDGERNAME>Steel  Purchase</);
+ assert.doesNotMatch(xml,/<(PARTYLEDGERNAME|LEDGERNAME|STOCKITEMNAME)>(Steel Purchase|Steel Rod|Trader Metals)</);
 });

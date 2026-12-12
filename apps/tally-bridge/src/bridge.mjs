@@ -2546,6 +2546,50 @@ function purchasePayloadMasterNames(payload) {
   };
 }
 
+// Master names reach the app with runs of spaces squeezed to one (cleanXmlText),
+// but Tally matches a name only as it is saved. Put the saved spelling back.
+async function withExactTallyNames(tallyUrl, companyName, payload) {
+  const { ledgerNames, stockItemNames, godownNames } = purchasePayloadMasterNames(payload);
+  const squeezed = (name) => cleanXmlText(name).toLowerCase();
+  const resolver = async (tallyType, tagName, wanted) => {
+    if (!wanted.length) return (name) => name;
+    const xml = await exportTallyCollection(tallyUrl, {
+      collectionName: `Kalika Saved ${tallyType} Names`,
+      tallyType,
+      fetchFields: "Name",
+      companyName,
+    });
+    const saved = new Set([...xml.matchAll(new RegExp(`<${tagName}\\s[^>]*?\\bNAME="([^"]*)"`, "gi"))]
+      .map((match) => decodeXmlEntities(match[1])));
+    const bySqueezedName = new Map();
+    for (const name of saved) {
+      const key = squeezed(name);
+      // Two masters that differ only in spacing cannot be told apart.
+      bySqueezedName.set(key, bySqueezedName.has(key) ? null : name);
+    }
+    return (name) => (!name || saved.has(name) ? name : bySqueezedName.get(squeezed(name)) || name);
+  };
+  const ledger = await resolver("Ledger", "LEDGER", ledgerNames);
+  const stock = await resolver("StockItem", "STOCKITEM", stockItemNames);
+  const godown = await resolver("Godown", "GODOWN", godownNames);
+  const named = (entry) => (entry?.name ? { ...entry, name: ledger(entry.name) } : entry);
+  return {
+    ...payload,
+    supplierLedgerName: ledger(payload?.supplierLedgerName),
+    items: payload?.items?.map((item) => ({
+      ...item,
+      purchaseLedgerName: ledger(item?.purchaseLedgerName),
+      stockItemName: stock(item?.stockItemName),
+      godownName: godown(item?.godownName),
+    })),
+    charges: payload?.charges?.map(named),
+    withholdings: payload?.withholdings?.map(named),
+    ledgers: payload?.ledgers && Object.fromEntries(
+      Object.entries(payload.ledgers).map(([role, entry]) => [role, named(entry)]),
+    ),
+  };
+}
+
 function purchaseProposedVoucherNumber(payload) {
   const invoiceNumber = String(payload?.supplierInvoiceNumber || "").trim();
   const isoDate = toIsoLikeDate(payload?.supplierInvoiceDate || payload?.voucherDate);
@@ -2718,7 +2762,7 @@ async function validatePurchasePayloadMasters(tallyUrl, companyName, payload) {
   }
 }
 
-async function postPurchaseVoucher(tallyUrl, payload, companyName, options = {}) {
+async function postPurchaseVoucher(tallyUrl, requestedPayload, companyName, options = {}) {
   const totalStartedAt = Date.now();
   const timings = {};
   const measure = async (name, operation) => {
@@ -2730,6 +2774,10 @@ async function postPurchaseVoucher(tallyUrl, payload, companyName, options = {})
     }
   };
   options.onStage?.("checking_duplicates");
+  // If the name list cannot be read, the checks below still run on the names as sent.
+  const payload = await measure("masterNameRead", () =>
+    withExactTallyNames(tallyUrl, companyName, requestedPayload).catch(() => requestedPayload)
+  );
   const preflight = await measure("duplicateCheck", () =>
     verifyPurchaseVoucherInTally(
       { tallyUrl, companyName },

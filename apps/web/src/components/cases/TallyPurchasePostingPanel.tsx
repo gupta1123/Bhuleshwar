@@ -1016,7 +1016,7 @@ export function TallyPurchasePostingPanel({
           const cachedReview = {
             ...hydrated.review,
             supplierLedgerName:
-              next.review?.supplierLedgerName ?? hydrated.review.supplierLedgerName,
+              next.review?.supplierLedgerName || hydrated.review.supplierLedgerName,
           };
           const editingReview = dirtyRef.current ? currentReviewRef.current : null;
           setPayload({ ...hydrated, review: editingReview ?? cachedReview, liveMatchingComplete: false });
@@ -1024,6 +1024,15 @@ export function TallyPurchasePostingPanel({
             applyPreparedReview(cachedReview, hydrated.posting?.revision ?? 0);
             setLineMasterMatches(hydrated.lineMasterMatches ?? []);
           }
+          // Avoid a full live scan if the cached catalogue already contains the supplier.
+          const supplier = editingReview ?? cachedReview;
+          const key = (value?: string | null) => value?.toUpperCase().replace(/[^A-Z0-9]/g, "") || "";
+          const gstin = key(supplier.supplierGstin);
+          const name = key(supplier.supplierName);
+          return !supplier.supplierLedgerName && Boolean(name || gstin) &&
+            !liveCatalogue.masterOptions.ledgers.some((ledger) =>
+              (gstin && key(ledger.gstin) === gstin) || (name && key(ledger.name) === name)
+            );
         } catch (prepareError) {
           // Keep the options visible, but let the caller attempt an
           // authoritative read instead of presenting a failed check as complete.
@@ -1079,16 +1088,19 @@ export function TallyPurchasePostingPanel({
           await applyCatalogue(cachedMasters, "Latest live Tally data loaded.");
           return;
         }
+        let missingSupplier = false;
         try {
-          await applyCachedOptions(cachedMasters);
+          missingSupplier = await applyCachedOptions(cachedMasters) ?? false;
         } catch (cacheError) {
           if (controller.signal.aborted) throw cacheError;
           if (!cancelled) await readFreshCatalogue();
           return;
         }
         if (cancelled) return;
-        // Like Kalika: opening a case shows the saved Local Agent catalogue only.
-        // A full live read of every master runs when the reviewer presses Refresh.
+        if (missingSupplier && !dirtyRef.current) {
+          await readFreshCatalogue();
+          return;
+        }
         setNotice(null);
       } catch (refreshError) {
         if (cancelled) return;

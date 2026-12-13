@@ -1291,6 +1291,8 @@ function toSignedMoney(value, label, options = {}) {
 }
 
 function buildPurchaseInventoryEntryXml(item) {
+  const packages = String(item.packageCount ?? "").trim();
+  if (packages && !/^[1-9][0-9]{0,8}$/.test(packages)) throw new Error("Invalid package count.");
   const stockItemName = String(item?.stockItemName || "").trim();
   const purchaseLedgerName = String(item?.purchaseLedgerName || "").trim();
   const description = String(item?.description || "").trim();
@@ -1340,6 +1342,7 @@ function buildPurchaseInventoryEntryXml(item) {
     `<GSTHSNNAME>${escapeXml(hsn)}</GSTHSNNAME>`,
     description ? `<GSTHSNDESCRIPTION>${escapeXml(description)}</GSTHSNDESCRIPTION>` : "",
     "<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>",
+    packages ? `<BASICNUMPACKAGES>${packages}</BASICNUMPACKAGES>` : "",
     `<RATE>${formattedRate}</RATE>`,
     `<AMOUNT>-${formattedAmount}</AMOUNT>`,
     `<ACTUALQTY>${escapeXml(formattedQuantity)}</ACTUALQTY>`,
@@ -2200,6 +2203,9 @@ function purchaseVoucherReadbackComparison(voucher, payload, options = {}) {
     const actualRate = splitRate(actual.rate);
     if (!closeMoney(actualRate.value, Number(expected.rate))) differences.push(`Line ${index + 1} rate differs.`);
     if (actualRate.unit && actualRate.unit !== normalizeLooseName(expected.unit)) differences.push(`Line ${index + 1} rate unit differs.`);
+    if (expected.packageCount && Number(actual.packageCount) !== Number(expected.packageCount)) {
+      differences.push(`Line ${index + 1} package count differs.`);
+    }
     const expectedGodownName = String(expected.godownName || "").trim();
     const expectedBatchName = String(expected.batchName || "").trim();
     if (expectedGodownName && normalizeLooseName(actual.godownName) !== normalizeLooseName(expectedGodownName)) {
@@ -4199,6 +4205,7 @@ function toVoucher(block) {
           "GSTHSNSACNAME",
           "HSNSACNAME"
         ),
+      packageCount: getTagText(entry, "BASICNUMPACKAGES"),
       quantity: getTagText(entry, "BILLEDQTY") || getTagText(entry, "ACTUALQTY"),
       rate: getTagText(entry, "RATE"),
       signedAmount: parseTallyAmount(getTagText(entry, "AMOUNT")),

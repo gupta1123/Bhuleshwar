@@ -107,3 +107,16 @@ test("e-way transporter cannot mask a missing receipt carrier", () => {
   assert.ok(!voucher.partyDetails.carrierName);
   assert.ok(evidenceDiffs(voucher).some(message => /carrierName/i.test(message)));
 });
+
+test("packages are inventory metadata and never change accounting", () => {
+  const withCount = {...payload, items: [{...payload.items[0], packageCount:"25"}]};
+  const xml = buildPurchaseVoucherXml(withCount, payload.companyName);
+  const tag = "<BASICNUMPACKAGES>25</BASICNUMPACKAGES>";
+  assert.ok(xml.includes(tag));
+  assert.equal(xml.replace(tag,""), buildPurchaseVoucherXml(payload,payload.companyName));
+  const compare = input => purchaseVoucherReadbackComparison(parseVoucherCollection(input)[0],withCount);
+  assert.ok(!compare(xml).some(x => x.includes("package count")));
+  assert.ok(compare(xml.replace(tag,"")).some(x => x.includes("package count")));
+  withCount.items[0].packageCount = "2.5";
+  assert.throws(() => buildPurchaseVoucherXml(withCount,payload.companyName),/package count/);
+});

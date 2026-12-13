@@ -170,21 +170,31 @@ test("preview reconciles a printed deduction immediately when toggled", () => {
   assert.equal(on.totalDifference, "0.00");
 });
 
-test("whole rupee booking reconciles both signs without concealing invoice errors", () => {
+test("whole rupee booking leaves either sign for settlement without a round-off ledger", () => {
   const data = input({taxMode:"cgst_sgst",roundPurchaseAndGst:true,
     lines:[{lineId:"1",taxableAmount:"949670.80",taxRate:"18"}],
     invoiceTotal:"1120612", invoiceGstAmount:"170940.74", sourceRoundOffAmount:"0.46",
     confirmedRoundOffAmount:"0.46", tds194qEnabled:true,tds194qBasisAmount:"949670.80",tds194qRounding:"nearest_rupee"});
   const calc = calculator.calculatePurchaseVoucher;
   const result = calc(data);
-  assert.equal(result.roundOffAmount,"1.00");
-  assert.equal(result.calculatedInvoiceTotal,"1120612.00");
-  assert.equal(result.calculatedPayable,"1119662.00");
-  assert.equal(result.totalDifference,"0.00");
+  assert.equal(result.roundOffAmount,"0.00");
+  assert.equal(result.calculatedInvoiceTotal,"1120611.00");
+  assert.equal(result.calculatedPayable,"1119661.00");
+  assert.equal(result.totalDifference,"-1.00");
   assert.equal(calc({...data,invoiceGstAmount:"170939.74"}).roundOffAmount,"0.00");
   assert.equal(calc({...data,invoiceTotal:"1120613"}).totalDifference,"-2.00");
   assert.equal(calc({...data,roundPurchaseAndGst:false}).roundOffAmount,"0.46");
   const down = calc({...data, lines:[{lineId:"1",taxableAmount:"1006.00",taxRate:"18"}],
     invoiceTotal:"1187",invoiceGstAmount:"181.08",sourceRoundOffAmount:"-0.08",confirmedRoundOffAmount:"-0.08"});
-  assert.equal(down.roundOffAmount,"-1.00");
+  assert.equal(down.roundOffAmount,"0.00");
+  assert.equal(down.totalDifference,"1.00");
+  const allowed = calculator.isPurchaseSettlementDifference;
+  assert.ok(allowed(true, down) && allowed(true, result));
+  assert.equal(allowed(false, result), false);
+  for (const sign of [-1,1]) {
+    assert.ok(allowed(true, {...result,totalDifference:String(sign*2)}));
+    assert.equal(allowed(true, {...result,totalDifference:String(sign*2.01)}), false);
+  }
+  assert.equal(allowed(true, calc({...data,invoiceTotal:"1120613"})),false);
+  assert.equal(allowed(true, {...result,sourceGstDifference:"0.01"}),false);
 });

@@ -18,7 +18,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import {canAccess} from '@autodealer/shared/lib/access';
-import { allowsPurchaseTcs, calculatePurchaseVoucher } from "@autodealer/shared/lib/purchase-voucher";
+import { allowsPurchaseTcs, calculatePurchaseVoucher, isPurchaseSettlementDifference } from "@autodealer/shared/lib/purchase-voucher";
 import {PurchaseApprovalControls,usePurchaseApproval} from '@/components/access/PurchaseApprovalControls';
 import { Button } from "@/components/ui/button";
 import {
@@ -2311,6 +2311,8 @@ export function TallyPurchasePostingPanel({
   const liveCalculatedPayable = Number(calculation?.calculatedPayable || 0) + liveTcsDelta;
   const liveWithholdingTotal = Number(calculation?.totalWithholdingAmount || 0);
   const liveTotalDifference = Number(calculation?.totalDifference || 0) + liveTcsDelta;
+  const forSettlement = isPurchaseSettlementDifference(review.roundPurchaseAndGst === true, liveCoreCalculation);
+  const differenceNeedsReview = !forSettlement && Math.abs(liveTotalDifference) > 0.001;
   const extractedCgst = payload.source?.lines.reduce((sum, line) => sum + Number(line.invoiceCgstAmount || 0), 0) ?? 0;
   const extractedSgst = payload.source?.lines.reduce((sum, line) => sum + Number(line.invoiceSgstAmount || 0), 0) ?? 0;
   const halfInvoiceGst = invoiceTaxKnown ? String(Number(payload.source?.invoiceTaxAmount) / 2) : null;
@@ -3062,7 +3064,7 @@ export function TallyPurchasePostingPanel({
                 <span className="ml-auto text-slate-500">
                   Payable <strong className="text-slate-900">{money(String(liveCalculatedPayable))}</strong>
                   {invoiceTotalKnown ? (
-                    <span className={`ml-2 font-semibold ${Math.abs(liveTotalDifference) > 1 ? "text-rose-600" : "text-emerald-700"}`}>
+                    <span className={`ml-2 font-semibold ${differenceNeedsReview ? "text-rose-600" : "text-emerald-700"}`}>
                       Î” {money(String(liveTotalDifference))}
                     </span>
                   ) : null}
@@ -3273,7 +3275,7 @@ export function TallyPurchasePostingPanel({
                       <div className="text-xs font-semibold text-slate-900">Round-off</div>
                       <div className="pt-1 text-xs text-slate-400">To whole rupee</div>
                       <div className="pt-1 text-xs text-slate-400">—</div>
-                      <div className="pt-1 text-xs font-semibold text-slate-900" title="Reconciles the rounded voucher with the invoice total">{signedRoundOff}</div>
+                      <div className="pt-1 text-xs font-semibold text-slate-900" title="Rounds the final payable after deductions to a whole rupee">{signedRoundOff}</div>
                       <MasterCombobox {...masterContext} compact hideLabel id="field-round-off-ledger" disabled={masterSelectionDisabled} emptyMessage="No live Tally ledger is available." issues={scopeIssues("tax", ["ROUND_OFF_LEDGER_REQUIRED"])} label="Round-off ledger" onChange={(value) => updateReview("roundOffLedgerName", value)} options={roundOffOptions} suggestedNames={roundOffRanked.suggestedNames} value={review.roundOffLedgerName} />
                       <div className="pt-1 text-xs text-slate-400">—</div>
                     </div>
@@ -3316,7 +3318,7 @@ export function TallyPurchasePostingPanel({
                     </div>
                     <div>
                       <div className="text-[9px] uppercase tracking-wide text-[#8a7f72]">Difference</div>
-                      <div className={`mt-0.5 text-xs font-semibold ${invoiceTotalKnown && Math.abs(liveTotalDifference) > 1 ? "text-rose-700" : invoiceTotalKnown ? "text-emerald-700" : "text-[#8a7f72]"}`}>
+                      <div className={`mt-0.5 text-xs font-semibold ${invoiceTotalKnown && differenceNeedsReview ? "text-rose-700" : invoiceTotalKnown ? "text-emerald-700" : "text-[#8a7f72]"}`}>
                         {invoiceTotalKnown ? money(String(liveTotalDifference)) : "—"}
                       </div>
                     </div>
@@ -3445,6 +3447,7 @@ export function TallyPurchasePostingPanel({
                         <strong>{line.stockItemName || line.description || "Item not mapped"}</strong>
                         <div className="text-[9px] text-[#657186]">{line.description || `HSN ${line.hsn || "missing"}`}</div>
                         {line.godownName && <div className="text-[9px] text-[#657186]">Godown: {line.godownName}</div>}
+                        {line.packageCount && <div className="text-[10px] text-[#45536a]">No. of packages: <strong>{line.packageCount}</strong></div>}
                         {previewPurchaseLedgers.length > 1 && <div className="text-[9px] text-[#657186]">{line.purchaseLedgerName}</div>}
                       </div>
                       <strong className="text-right tabular-nums">{tallyQuantity(line.quantity)}</strong>
@@ -3490,8 +3493,9 @@ export function TallyPurchasePostingPanel({
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
             <span>Purchase number: {purchaseReference}</span>
-            <span className={`font-semibold ${Math.abs(liveTotalDifference) > 1 ? "text-rose-600" : "text-emerald-700"}`}>
+            <span className={`font-semibold ${differenceNeedsReview ? "text-rose-600" : "text-emerald-700"}`}>
               Supplier invoice difference {money(String(liveTotalDifference))}
+              {forSettlement && <span className="ml-2 text-amber-800">For final settlement</span>}
             </span>
           </div>
         </div>
@@ -3658,7 +3662,7 @@ export function TallyPurchasePostingPanel({
               </span>
             </label>
           ) : null}
-          {Number(calculation?.totalDifference || 0) !== 0 && !payload.source?.invoiceRoundOffAmount ? (
+          {differenceNeedsReview && !payload.source?.invoiceRoundOffAmount ? (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
               <span>The invoice does not reconcile and no source round-off was extracted.</span>
               <a className="shrink-0 font-semibold underline underline-offset-2" href={`/cases/${caseId}`}>

@@ -1684,23 +1684,23 @@ function buildPurchaseVoucherXml(payload, fallbackCompanyName) {
     );
   }
 
-  // Ledger order on the voucher: freight, then TDS deductions, then GST and TCS
+  // Ledger order on the voucher: freight and additional charges, then TDS deductions, then GST and TCS
   // (the client wants TDS above the GST lines), then round-off.
-  const freightLedgerEntries = [];
+  const preTaxLedgerEntries = [];
   const taxLedgerEntries = [];
   for (const ledger of debitCharges) {
     if (!ledger) continue;
     const name = String(ledger.name || "").trim();
     const amount = toSignedMoney(ledger.amount, "purchase charge amount", { allowZero: true });
     if (!name || amount === 0) continue;
-    (ledger.kind === "freight" ? freightLedgerEntries : taxLedgerEntries).push(buildLedgerEntryXml({
+    (ledger.kind === "freight" || ledger.kind === "additional_charge" ? preTaxLedgerEntries : taxLedgerEntries).push(buildLedgerEntryXml({
       ledgerName: name,
       amount: Math.abs(amount).toFixed(2),
       isDebit: amount > 0,
       listTag: "LEDGERENTRIES.LIST",
     }));
   }
-  ledgerEntries.push(...freightLedgerEntries);
+  ledgerEntries.push(...preTaxLedgerEntries);
 
   for (const deduction of deductionEntries) {
     const name = String(deduction?.name || "").trim();

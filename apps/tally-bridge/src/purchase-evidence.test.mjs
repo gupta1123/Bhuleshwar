@@ -120,3 +120,10 @@ test("packages are inventory metadata and never change accounting", () => {
   withCount.items[0].packageCount = "2.5";
   assert.throws(() => buildPurchaseVoucherXml(withCount,payload.companyName),/package count/);
 });
+test("insurance precedes TDS and tax follows TDS", () => {
+  const xml = buildPurchaseVoucherXml({...payload, finalPayableAmount:"1189",
+    charges:[...payload.charges,{kind:"additional_charge",name:"INSURANCE",amount:"10"}],
+    withholdings:[{kind:"tds_194q",name:"Purchase TDS",amount:"1"}]},payload.companyName);
+  const positions = ["INSURANCE","Purchase TDS","Input IGST"].map(name => xml.indexOf("<LEDGERNAME>"+name+"</LEDGERNAME>"));
+  assert.ok(positions[0]>=0 && positions[0]<positions[1] && positions[1]<positions[2],positions.join(","));
+});

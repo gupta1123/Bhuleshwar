@@ -60,7 +60,7 @@ import {
   selectTallyPurchaseInvoice,
   verifyExistingTallyPurchaseVoucher,
   resetTallyPurchasePostingForRepost,
-  waitForTallyCommand,
+
   type TallyMasterOption,
   type TallyPostingIssue,
   type TallyPostingLine,
@@ -1161,125 +1161,48 @@ export function TallyPurchasePostingPanel({
     return () => { cancelled = true; };
   }, [active, liveMastersReady, review?.supplierGstin, review?.supplierName, selectedCompanyName, selectedConnectionId]);
 
+  // Use the case-scoped read available to the reviewer. Connection command
+  // results require separate permissions and may contain unrelated data.
   useEffect(() => {
-    const postingStatus = payload?.posting?.status;
-    if (!["approved", "queued", "creating"].includes(postingStatus ?? "")) return;
-    const connectionId = payload?.selectedConnectionId;
-    const commandId = payload?.posting?.commandId;
-    let cancelled = false;
-    let fallbackTimer: number | null = null;
-
-    if (connectionId && commandId) {
-      void (async () => {
-        let pollAttempt = 0;
-        const pollingStartedAt = Date.now();
-        try {
-          while (!cancelled) {
-            if (Date.now() - pollingStartedAt > 180_000) {
-              setNotice("Tally is taking longer than expected. Refresh status to verify the existing command; do not submit it again.");
-              return;
-            }
-            const intervalMs = Math.min(1500 + pollAttempt * 500, 4000);
-            const terminal = await waitForTallyCommand(connectionId, commandId, {
-              attempts: 1,
-              intervalMs,
-              onProgress: (phase) => setNotice(purchaseStageMessage(phase)),
-            });
-            pollAttempt += 1;
-            if (!terminal) continue;
-            if (!cancelled) {
-              if (terminal.status !== "succeeded") {
-                const failureMessage = purchasePostingFailureMessage(terminal.error, terminal.result);
-                // Keep the already-loaded live master catalogue and validated
-                // selections. A plain posting reload has no live catalogue and
-                // temporarily turns valid selections into false "missing"
-                // corrections after an unrelated connector failure.
-                setPayload((current) => {
-                  if (!current?.posting) return current;
-                  return {
-                    ...current,
-                    posting: {
-                      ...current.posting,
-                      status: "failed",
-                      lastError: failureMessage,
-                      updatedAt: terminal.updatedAt ?? current.posting.updatedAt,
-                    },
-                  };
-                });
-                setNotice(null);
-                setError(failureMessage);
-                return;
-              }
-              const result = terminal.result ?? {};
-              if (result.verificationOnly === true) {
-                await load(true, connectionId, false, payload?.selectedCompanyName);
-                setError(null);
-                setNotice(
-                  result.verifiedAbsent === true
-                    ? "No matching voucher was found. The approved purchase can now be sent again safely."
-                    : "The existing Purchase voucher was found and verified in Tally."
-                );
-                return;
-              }
-              const textResult = (key: string) =>
-                typeof result[key] === "string" && result[key].trim()
-                  ? result[key].trim()
-                  : null;
-              setPayload((current) => {
-                if (!current?.posting) return current;
-                return {
-                  ...current,
-                  blockers: [],
-                  warnings: [],
-                  readyForApproval: true,
-                  posting: {
-                    ...current.posting,
-                    status: "created",
-                    tallyVoucherNumber: textResult("voucherNumber") ?? current.posting.tallyVoucherNumber,
-                    tallyMasterId: textResult("masterId") ?? current.posting.tallyMasterId,
-                    tallyGuid: textResult("guid") ?? current.posting.tallyGuid,
-                    tallyCreatedAt: terminal.completedAt ?? current.posting.tallyCreatedAt,
-                    verifiedAt: terminal.completedAt ?? current.posting.verifiedAt,
-                    verificationResult: {
-                      verificationStatus: textResult("verificationStatus") ?? "verified",
-                    },
-                    lastError: null,
-                    updatedAt: terminal.updatedAt ?? current.posting.updatedAt,
-                  },
-                };
-              });
-              setError(null);
-              setNotice("Purchase voucher created and verified in Tally.");
-            }
-            return;
-          }
-        } catch {
-          if (!cancelled) {
-            fallbackTimer = window.setTimeout(
-              () => void load(true, connectionId, false, payload?.selectedCompanyName),
-              3000
-            );
-          }
+    const posting = payload?.posting;
+    if (!posting || !["approved", "queued", "creating"].includes(posting.status)) return;
+    const controller = new AbortController();
+    const connection = posting.connectionId ?? payload?.selectedConnectionId;
+    const company = payload?.selectedCompanyName;
+    let timer: number;
+    let failures = 0;
+    const started = Date.now();
+    const poll = async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const next = await fetchTallyPurchasePosting(caseId, connection, company,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]));
+        if (controller.signal.aborted) return;
+        const latest = next.posting;
+        if (!latest || latest.id !== posting.id || latest.revision < posting.revision) throw new Error("Stale review");
+        failures = 0;
+        if (latest.commandId !== posting.commandId || !["approved","queued","creating"].includes(latest.status)) {
+          setPayload(current => current?.posting?.id === posting.id && current.posting.commandId === posting.commandId
+            ? { ...current, posting: latest, readyForApproval: next.readyForApproval } : current);
+          setNotice(null);
+          if (latest.status !== "created" && latest.status !== "failed" && latest.status !== "verification_required")
+            void load(true, connection, false, company);
+          return;
         }
-      })();
-    } else {
-      fallbackTimer = window.setTimeout(
-        () => void load(true, connectionId, false, payload?.selectedCompanyName),
-        3000
-      );
-    }
-
-    return () => {
-      cancelled = true;
-      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+        setNotice(Date.now() - started > 180000
+          ? "Still checking the existing voucher. Do not submit it again."
+          : next.postingPhase && next.postingPhase !== "complete"
+            ? purchaseStageMessage(next.postingPhase) : postingProgressMessage(latest.status));
+      } catch {
+        if (controller.signal.aborted) return;
+        failures++;
+        setNotice("Reconnecting to check the existing voucher. Do not submit it again.");
+      }
+      timer = window.setTimeout(poll, Math.min(15000, 2000 * 2 ** Math.min(failures, 3)));
     };
-  }, [
-    load,
-    payload?.posting?.commandId,
-    payload?.posting?.status,
-    payload?.selectedCompanyName,
-    payload?.selectedConnectionId,
-  ]);
+    timer = window.setTimeout(poll, 1500);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [caseId, load, payload?.posting, payload?.selectedCompanyName, payload?.selectedConnectionId]);
 
   useEffect(() => {
     if (!dirty && !connectionDirty) return;
@@ -1315,7 +1238,7 @@ export function TallyPurchasePostingPanel({
     );
     if (progressMessage) {
       setError(null);
-      setNotice(progressMessage);
+      setNotice(status === "created" && payload?.posting?.tallyVoucherNumber ? progressMessage + " Voucher " + payload.posting.tallyVoucherNumber : progressMessage);
     }
   }, [payload?.posting?.lastError, payload?.posting?.status, payload?.posting?.verificationResult]);
 
@@ -1769,6 +1692,21 @@ export function TallyPurchasePostingPanel({
     ));
     markEdited();
     setNotice(null);
+  }
+
+  function packageField(index: number) {
+    return (
+      <label className="flex shrink-0 items-center gap-2 text-[11px] font-semibold text-slate-600">
+        No. of packages
+        <input className="h-8 w-24 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs focus:ring-2 focus:ring-emerald-100"
+          disabled={locked} inputMode="numeric" maxLength={9} placeholder="Optional"
+          value={review?.lines[index]?.packageCount ?? ""}
+          onChange={event => {
+            const value = event.currentTarget.value;
+            if (/^(?:[1-9][0-9]{0,8})?$/.test(value)) updateLine(index, "packageCount", value);
+          }} />
+      </label>
+    );
   }
 
   function updateLine(index: number, key: keyof TallyPostingReview["lines"][number], value: string) {
@@ -2978,6 +2916,7 @@ export function TallyPurchasePostingPanel({
                   />
                 </div>
               </div>
+              {review.lines.length > 1 && <div className="px-4 pb-2">{packageField(index)}</div>}
               <details className="group border-t border-slate-100" open={lineIssues(line.lineId, ["LINE_ACCOUNTING_FIELDS_REQUIRED", "HSN_MAPPING_REQUIRED", "LINE_TAXABLE_MISMATCH"]).length > 0 || undefined}>
                 <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2 text-[10px] font-semibold text-slate-500 hover:bg-slate-50 hover:text-slate-800 sm:px-4">
                   Edit item values <ChevronDown className="h-3 w-3 transition group-open:rotate-180" />
@@ -3334,7 +3273,7 @@ export function TallyPurchasePostingPanel({
                       <div className="text-xs font-semibold text-slate-900">Round-off</div>
                       <div className="pt-1 text-xs text-slate-400">To whole rupee</div>
                       <div className="pt-1 text-xs text-slate-400">—</div>
-                      <div className="pt-1 text-xs font-semibold text-slate-900" title="Rounds the final payable after deductions to a whole rupee">{signedRoundOff}</div>
+                      <div className="pt-1 text-xs font-semibold text-slate-900" title="Reconciles the rounded voucher with the invoice total">{signedRoundOff}</div>
                       <MasterCombobox {...masterContext} compact hideLabel id="field-round-off-ledger" disabled={masterSelectionDisabled} emptyMessage="No live Tally ledger is available." issues={scopeIssues("tax", ["ROUND_OFF_LEDGER_REQUIRED"])} label="Round-off ledger" onChange={(value) => updateReview("roundOffLedgerName", value)} options={roundOffOptions} suggestedNames={roundOffRanked.suggestedNames} value={review.roundOffLedgerName} />
                       <div className="pt-1 text-xs text-slate-400">—</div>
                     </div>
@@ -3581,6 +3520,7 @@ export function TallyPurchasePostingPanel({
               value={review.narration}
             />
           </label>
+          {review.lines.length === 1 && packageField(0)}
         </div>
       </section>
 

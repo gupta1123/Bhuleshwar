@@ -36,6 +36,7 @@ export type SavedCaseRecord = {
 };
 
 export type DuplicateCaseReference = {
+  uploadRequestId?: string;
   id: string;
   displayName: string;
   status: string;
@@ -382,6 +383,7 @@ function readDuplicateCase(payload: unknown): DuplicateCaseReference | undefined
     typeof record.createdAt === "string"
     ? {
         id: record.id,
+        uploadRequestId: record.uploadRequestId,
         displayName: record.displayName,
         status: record.status,
         createdAt: record.createdAt,
@@ -452,6 +454,7 @@ export async function persistProcessedCase(params: {
 }
 
 export async function createDraftCase(params: {
+  uploadRequestId?: string;
   accessCompanyId?: string;
   uploads: QueuedUpload[];
   allowDuplicate?: boolean;
@@ -459,6 +462,7 @@ export async function createDraftCase(params: {
   const formData = new FormData();
   if(params.accessCompanyId) formData.set('accessCompanyId',params.accessCompanyId);
   formData.set("mode", "draft");
+  if (params.uploadRequestId) formData.set("uploadRequestId", params.uploadRequestId);
   if (params.allowDuplicate) {
     formData.set("allowDuplicate", "true");
   }

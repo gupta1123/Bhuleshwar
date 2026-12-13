@@ -22,7 +22,21 @@ import type { ComparisonOptions, QueuedUpload } from "@/types/pipeline";
 const UPLOAD_CONCURRENCY = 2;
 const POLL_MS = 4000;
 
+function transient(error: unknown) {
+  if (!(error instanceof Error) || error.name !== "ApiRequestError") return false;
+  const status = (error as { status?: number }).status;
+  return !status || [408, 429, 502, 503, 504].includes(status);
+}
+
+async function reconnect(attempt: number) {
+  if (!navigator.onLine) {
+    await new Promise<void>(resolve => window.addEventListener("online", () => resolve(), { once: true }));
+  }
+  await new Promise(resolve => window.setTimeout(resolve, 1500 * 2 ** attempt));
+}
+
 type BatchRow = {
+  uploadRequestId: string;
   key: string;
   label: string;
   uploads: QueuedUpload[];
@@ -88,7 +102,19 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
     try {
       // Batch files are usually whole packets (invoice + e-way bill + weighment in one PDF),
       // so each case is split into its documents, as "Analyze multi-doc" does.
-      await enqueueCaseAnalysis(caseId, { analysisMode: "smart_split", comparisonOptions: optionsRef.current ?? undefined });
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await enqueueCaseAnalysis(caseId, { analysisMode: "smart_split", comparisonOptions: optionsRef.current ?? undefined });
+          break;
+        } catch (error) {
+          if (!transient(error)) throw error;
+          patch(row.key, { stage: "Checking whether analysis started" });
+          await reconnect(attempt);
+          const progress = await fetchCaseAnalysisProgress([caseId]).catch(() => null);
+          if (progress?.[caseId]) break;
+          if (!progress || attempt >= 3) throw error;
+        }
+      }
       patch(row.key, { state: "queued", error: null, progress: 0, stage: "Queued for analysis" });
     } catch (error) {
       patch(row.key, { state: "failed", error: errorMessage(error, "Analysis could not be started.") });
@@ -98,7 +124,24 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
   const createCase = useCallback(async (row: BatchRow, allowDuplicate = false) => {
     patch(row.key, { state: "uploading", error: null, duplicate: null });
     try {
-      const created = await createDraftCase({ uploads: row.uploads, accessCompanyId, allowDuplicate });
+      // A lost response may follow a successful insert. Only adopt the duplicate
+      // if it carries this row's request ID. Never replay a forced test copy.
+      const upload = async () => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await createDraftCase({ uploads: row.uploads, accessCompanyId, allowDuplicate, uploadRequestId: row.uploadRequestId });
+          } catch (error) {
+            const existing = getDuplicateCaseFromError(error);
+            if (!allowDuplicate && existing?.uploadRequestId === row.uploadRequestId && existing.status === "draft") {
+              return { case: existing };
+            }
+            if (allowDuplicate || attempt >= 3 || !transient(error)) throw error;
+            patch(row.key, { stage: "Reconnecting to check upload" });
+            await reconnect(attempt);
+          }
+        }
+      };
+      const created = await upload();
       patch(row.key, { caseId: created.case.id, caseName: created.case.displayName });
       await queueAnalysis(row, created.case.id);
     } catch (error) {
@@ -114,6 +157,7 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
     const initial: BatchRow[] = plans.map((plan) => {
       const caseUploads = plan.uploadIds.map((id) => uploadById.get(id)).filter((upload): upload is QueuedUpload => Boolean(upload));
       return {
+        uploadRequestId: crypto.randomUUID(),
         key: plan.key,
         label: caseLabel(caseUploads),
         uploads: caseUploads,
@@ -370,7 +414,7 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
                         ? `, ${row.mismatchCount} mismatch${row.mismatchCount === 1 ? "" : "es"}`
                         : ""}
                       {row.state === "running" ? `, ${row.stage ?? "Analysing"} ${Math.round(row.progress)}%` : ""}
-                      {row.state === "uploading" ? ", uploading files" : ""}
+                      {row.state === "uploading" ? ", " + (row.stage || "uploading files") : ""}
                       {row.state === "queued" ? (row.queuePosition ? `, number ${row.queuePosition} in queue` : ", queued") : ""}
                     </div>
                     {row.state === "failed" && row.error && (

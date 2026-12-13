@@ -224,9 +224,6 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
   // (after TDS) to the nearest rupee, like the client's manual entries.
   const invoiceRoundOff = sourceRoundOff !== null && sourceRoundOff !== 0 ? (confirmedRoundOff ?? sourceRoundOff) : 0;
   const unroundedPayable = basic + freight + additionalChargesTotal + gst + tcs - withholdings;
-  const roundOff = input.roundPurchaseAndGst ? 0 : Math.round(unroundedPayable / 100) * 100 - unroundedPayable;
-  const gross = basic + freight + additionalChargesTotal + gst + tcs + (input.roundPurchaseAndGst ? 0 : invoiceRoundOff);
-  const payable = unroundedPayable + roundOff;
   const invoiceGst = purchaseMoneyPaise(input.invoiceGstAmount) ?? 0;
   const invoiceTotal = purchaseMoneyPaise(input.invoiceTotal) ?? 0;
   const printed = input.printedDeductions;
@@ -241,6 +238,16 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
     bases.reduce((sum, basis, i) => sum + 2 * Math.round(basis * rates[i] / 20000), 0) === invoiceGst;
   const sourceTax = separateHeadsMatch ? invoiceGst : combinedTax;
   const sourceTotal = bases.reduce((sum, basis) => sum + basis, 0) + sourceTax + tcs + invoiceRoundOff - invoiceWithholding;
+  // Only reconcile a whole rupee caused by component rounding. Never hide
+  // a discrepancy in the original tax, invoice total or reviewer edits.
+  const booked = unroundedPayable + withholdings;
+  const residual = invoiceTotal + invoiceWithholding - booked;
+  const adjustment = input.roundPurchaseAndGst && invoiceTotal > 0 &&
+    invoiceTotal % 100 === 0 && sourceTotal === invoiceTotal && sourceTax === invoiceGst &&
+    invoiceRoundOff === (sourceRoundOff ?? 0) && Math.abs(residual) === 100 ? residual : 0;
+  const roundOff = input.roundPurchaseAndGst ? adjustment : Math.round(unroundedPayable / 100) * 100 - unroundedPayable;
+  const gross = booked + (input.roundPurchaseAndGst ? adjustment : invoiceRoundOff);
+  const payable = unroundedPayable + roundOff;
   return {
     calculationVersion: PURCHASE_CALCULATION_VERSION,
     basicAmount: purchaseFormatPaise(basic),

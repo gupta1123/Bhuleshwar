@@ -24,6 +24,7 @@ export type TallyPostingLine = {
   taxRate: string;
   stockItemName: string;
   purchaseLedgerName: string;
+  packageCount?: string;
   godownName: string;
   batchName: string;
 };
@@ -135,6 +136,7 @@ export function fillSavedTdsLedgers(review: TallyPostingReview, saved: Record<st
 }
 
 export type TallyPostingResponse = {
+  postingPhase?: string;
   savedTdsLedgers?: Record<string, string>;
   liveMatchingComplete?: boolean;
   supplierLedgerMatch?: SupplierLedgerMatch;

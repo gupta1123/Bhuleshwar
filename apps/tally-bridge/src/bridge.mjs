@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import fs from "node:fs";
+import { tallyHealth } from "./tally-health.mjs";
 import { validatePurchaseDocumentFolder, testPurchaseDocumentFolder, withFolderTimeout } from './purchase-document-folder.mjs';
 import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
@@ -1945,7 +1946,7 @@ function financialYearFromStartDate(value) {
   return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
 }
 
-async function fetchAvailableCompanies(tallyUrl, activeCompanyName = null) {
+async function fetchAvailableCompanies(tallyUrl, activeCompanyName = null, health = {}) {
   const companies = [];
 
   try {
@@ -1985,8 +1986,10 @@ async function fetchAvailableCompanies(tallyUrl, activeCompanyName = null) {
           normalized.toLowerCase() === String(activeCompanyName).trim().toLowerCase(),
       });
     }
-  } catch {
-    // Tally's HTTP API returns an empty Company collection when no company is loaded.
+    health.collection = companies.length ? "loaded" : /<LINEERROR/i.test(xml) ? "tally_error" :
+      /<COMPANY[ >]/i.test(xml) ? "unparsed" : /<COLLECTION/i.test(xml) ? "empty" : "unexpected_response";
+  } catch (error) {
+    health.collection = /timeout|timed out|abort/i.test(String(error)) ? "timeout" : "failed";
   }
 
   return companies;
@@ -8392,7 +8395,7 @@ async function sendHeartbeat(config, testResult, availableCompanies = [], livene
       agentCapabilities: AGENT_CAPABILITIES,
       installationId: config.installationId || config.bridgeMachineId,
       sessionGeneration: config.sessionGeneration || 1,
-      agentStatus,
+      agentStatus: agentStatus && testResult.tallyHealth ? { ...agentStatus, tallyHealth: testResult.tallyHealth } : agentStatus,
     }),
     signal: AbortSignal.timeout(10_000),
   });
@@ -8497,6 +8500,7 @@ async function runOnce(config, options = {}) {
   }
 
   const result = await testTally(config.tallyUrl);
+  const health = { collection: result.tallyReachable ? "cached" : "unreachable" };
   const companyListCache = options.companyListCache;
   let availableCompanies = [];
   if (result.tallyReachable) {
@@ -8514,7 +8518,7 @@ async function runOnce(config, options = {}) {
       now >= Number(companyListCache.nextRefreshAt || 0);
 
     if (refreshCompanyList) {
-      availableCompanies = await fetchAvailableCompanies(config.tallyUrl, result.companyName);
+      availableCompanies = await fetchAvailableCompanies(config.tallyUrl, result.companyName, health);
       if (companyListCache) {
         companyListCache.availableCompanies = availableCompanies;
         companyListCache.nextRefreshAt = now + DEFAULT_COMPANY_LIST_INTERVAL_MS;
@@ -8528,6 +8532,9 @@ async function runOnce(config, options = {}) {
   } else if (companyListCache) {
     companyListCache.nextRefreshAt = 0;
   }
+  try {
+    result.tallyHealth = tallyHealth(config.tallyUrl, health.collection, result.companyLoaded);
+  } catch { /* Local diagnostics must never prevent a heartbeat. */ }
   const heartbeat = await sendHeartbeat(config, result, availableCompanies);
   await config.__agentRuntime?.observeTallyCompanies(availableCompanies).catch((observeError) => {
     console.warn(`Local Agent watermark check skipped: ${observeError instanceof Error ? observeError.message : observeError}`);

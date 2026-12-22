@@ -1,7 +1,7 @@
 {
   "name": "bhuleshwar-local-agent",
   "productName": "Bhuleshwar Local Agent",
-  "version": "1.2.59",
+  "version": "1.2.60",
   "description": "Secure local workflow agent connecting Bhuleshwar to Tally Prime.",
   "author": "Bhuleshwar",
   "private": true,
@@ -13,7 +13,7 @@
     "pack": "electron-builder --dir --win --x64"
   },
   "dependencies": {
-    "@autodealer/tally-bridge": "file:../../../apps/tally-bridge",
+    "@autodealer/tally-bridge": "file:..",
     "@firecrawl/anydoc": "0.2.4",
     "@zvec/zvec": "0.7.1",
     "better-sqlite3-multiple-ciphers": "12.11.1",
@@ -51,14 +51,14 @@
     ],
     "extraResources": [
       {
-        "from": "../../../apps/tally-bridge/tdl",
+        "from": "../tdl",
         "to": "tdl",
         "filter": [
           "*.tdl"
         ]
       },
       {
-        "from": "../../../apps/tally-bridge/powershell",
+        "from": "../powershell",
         "to": "powershell",
         "filter": [
           "*.ps1"

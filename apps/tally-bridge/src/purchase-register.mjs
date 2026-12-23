@@ -126,9 +126,21 @@ function voucherEntries(voucher) {
   return [...entries, ...allocations.filter(e => !represented.has(key(e)))];
 }
 
+const expenseGroups = new Set(["direct expenses", "indirect expenses", "expenses (direct)", "expenses (indirect)", "fixed assets"]);
+
+// Use the invoice's own input ledger rates. Never infer a rate from a portal
+// match or use a balancing figure. Tally may round each tax head to rupees.
+function supportedBase(tax, rates, extra) {
+  const heads = ["cgst", "sgst", "igst"].filter(k => tax[k]);
+  if (!extra || !heads.length || tax.cess || rates.size !== heads.length ||
+      (tax.igst ? heads.length !== 1 : !tax.cgst || !tax.sgst || rates.get("cgst") !== rates.get("sgst"))) return false;
+  const fits = base => heads.every(k => Math.abs(round2(base * rates.get(k) / 100) - tax[k]) <= 0.50);
+  return !fits(tax.taxable) && fits(round2(tax.taxable + extra));
+}
+
 export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherTypes, period }) {
   const vouchers = [];
-  const skipped = { noGstin: [], cancelled: 0 };
+  const skipped = { noGstin: [], cancelled: 0, outputGst: [] };
   // Ledger names used by a counted voucher that the master maps do not know. A cached
   // master copy that predates a new ledger shows up here and is then re-read from Tally.
   const unknownLedgers = new Set();
@@ -152,14 +164,37 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
     }
 
     const tax = { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 };
+    const rates = new Map();
+    let extra = 0, output = false, ambiguous = false;
     for (const entry of voucherEntries(block)) {
       const ledgerName = field(entry, "LEDGERNAME");
       if (ledgerName && !ledgers.has(ledgerName.toLowerCase())) unknownLedgers.add(ledgerName);
       const kind = ledgerKind(ledgerName, ledgers, groups);
-      if (kind) tax[kind] += Math.abs(Number(field(entry, "AMOUNT")) || 0);
+      const amount = Number(field(entry, "AMOUNT")) || 0;
+      if (!amount) continue;
+      if (kind && kind !== "taxable" && /\boutput\b/i.test(ledgerName)) {
+        output = true;
+        continue;
+      }
+      if (kind) tax[kind] += Math.abs(amount);
+      const purchaseSide = base === "purchase" ? amount < 0 : amount > 0;
+      if (kind && kind !== "taxable") {
+        const rate = Number(ledgerName.match(/(\d+(?:\.\d+)?)\s*%/)?.[1]);
+        if (!purchaseSide || !rate || rate > 100 || rates.has(kind) || !/\binput\b/i.test(ledgerName)) ambiguous = true;
+        rates.set(kind, rate);
+      } else if (!kind && purchaseSide && ledgerName.toLowerCase() !== party.toLowerCase() &&
+                 !/\b(tds|tcs|round\s*off|discount|advance|exempt|non[- ]?gst)\b/i.test(ledgerName)) {
+        const ledger = ledgers.get(ledgerName.toLowerCase());
+        if (ledger && (ancestor(groups, ledger.parent, expenseGroups) || /^freight\b/i.test(ledgerName))) extra += Math.abs(amount);
+      }
     }
     for (const key of Object.keys(tax)) tax[key] = round2(tax[key]);
     const taxSum = round2(tax.cgst + tax.sgst + tax.igst);
+    if (output && !taxSum && !tax.cess) {
+      skipped.outputGst.push({ voucherNumber: number, partyName: party });
+      continue;
+    }
+    if (!output && !ambiguous && supportedBase(tax, rates, extra)) tax.taxable = round2(tax.taxable + extra);
     const narration = field(block, "NARRATION");
     vouchers.push({
       voucherNumber: number,

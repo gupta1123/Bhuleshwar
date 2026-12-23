@@ -169,3 +169,24 @@ test("1783: purchase and inventory mirror each other, ITC status is unknown", ()
   assert.equal(v.itcClaimedIn3B, null);
   assert.equal(v.itcEligibility, "unknown");
 });
+test("only include purchase-side costs supported by the recorded input tax heads", () => {
+  const ledger = (name,parent) => ledgers.set(name.toLowerCase(),{name,parent});
+  ledger("Equipment","Fixed Assets");
+  ledger("Labour","Direct Expenses");
+  ledger("Output CGST","Duties & Taxes");
+  ledger("Output SGST","Duties & Taxes");
+  const dual = amount => [["Input ITC CGST 9%",-amount],["Input ITC SGST 9%",-amount]];
+  const {vouchers,skipped}=run(
+    voucher({lines:[["Steel Purchase",-3381],["Freight",-880],...dual(383)]}),
+    voucher({lines:[["Equipment",-47700],...dual(4293)]}),
+    voucher({lines:[["Labour",-62161],...dual(5594)]}),
+    voucher({lines:[["Steel Purchase",-1000],["Freight",-2],...dual(90)]}),
+    voucher({lines:[["Freight",-1000],["Input ITC IGST 18%",-180]]}),
+    voucher({lines:[["Labour",-1000],["Input ITC CGST 9%",-90]]}),
+    voucher({lines:[["Labour",-1000],...dual(90),["Output CGST",55]]}),
+    voucher({type:"Debit Note",no:"DBN",lines:[["Output CGST",21872],["Output SGST",21872]]})
+  );
+  assert.deepEqual(vouchers.map(x=>x.taxableValue),[4261,47700,62161,1000,1000,0,0]);
+  assert.equal(vouchers.at(-1).cgst,90);
+  assert.equal(skipped.outputGst[0].voucherNumber,"DBN");
+});

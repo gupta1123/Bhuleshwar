@@ -117,7 +117,13 @@ export function ledgerKind(ledgerName, ledgers, groups) {
 function voucherEntries(voucher) {
   const ledgerBlocks = blocks(voucher, "ALLLEDGERENTRIES\\.LIST");
   const entries = ledgerBlocks.length ? ledgerBlocks : blocks(voucher, "LEDGERENTRIES\\.LIST");
-  return [...entries, ...blocks(voucher, "ACCOUNTINGALLOCATIONS\\.LIST")];
+  // ALLLEDGERENTRIES already includes the purchase allocations on some Tally
+  // exports. Use the ledger total once per ledger, retaining inventory-only
+  // ledgers and all split rows within the selected representation.
+  const key = entry => field(entry, "LEDGERNAME").toLowerCase();
+  const represented = new Set(entries.filter(e => Number(field(e, "AMOUNT"))).map(key));
+  const allocations = blocks(voucher, "ACCOUNTINGALLOCATIONS\\.LIST");
+  return [...entries, ...allocations.filter(e => !represented.has(key(e)))];
 }
 
 export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherTypes, period }) {
@@ -169,9 +175,9 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       roundOff: 0,
       grandTotal: round2(tax.taxable + taxSum + tax.cess),
       natureOfTransaction: base === "debit note" ? "Debit Note" : "Purchase",
-      // Tally has no "claimed in 3B" flag; vouchers are treated as claimed.
-      itcClaimedIn3B: true,
-      itcEligibility: "eligible",
+      // Tally has no "claimed in 3B" flag; a booking alone cannot establish eligibility.
+      itcClaimedIn3B: null,
+      itcEligibility: "unknown",
       narration,
     });
   }
@@ -242,7 +248,7 @@ export async function fetchPurchaseRegister({ exportXml, company, period, localM
   return {
     companyName: company,
     period,
-    system: "Tally (live)",
+    system: "Tally (live)", registerVersion: 2,
     generatedAt: new Date().toISOString(),
     mastersSource: masters.source,
     vouchers: parsed.vouchers,

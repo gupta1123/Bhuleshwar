@@ -142,3 +142,30 @@ test("a saved copy missing a ledger the vouchers use is refreshed from Tally", a
   assert.equal(result.vouchers[0].cgst, 90, "tax is not lost to the stale copy");
   assert.equal(log.filter((l) => /vouchers$/.test(l)).length, 1, "vouchers are read only once");
 });
+
+test("the same purchase in ledger totals and split inventory counts once", () => {
+  const xml = voucher({
+    lines: [["Steel Purchase", "-2407706"], ["Input ITC CGST 9%", "-216694"], ["Input ITC SGST 9%", "-216694"]],
+    inventory: [["Steel Purchase", "-1203853"], ["Steel Purchase", "-1203853"]],
+  }).replaceAll("LEDGERENTRIES.LIST", "ALLLEDGERENTRIES.LIST");
+  const [v] = run(xml).vouchers;
+  assert.equal(v.taxableValue, 2407706);
+  assert.equal(v.grandTotal, 2841094);
+});
+test("preserve repeated inventory amounts and separate ledger purchases", () => {
+  const [v] = run(voucher({ lines: [["Steel Purchase", "-100"]], inventory: [["Steel Purchase", "-50"], ["Steel Purchase", "-50"]] }),
+    voucher({ inventory: [["Steel Purchase", "-50"], ["Steel Purchase", "-50"]] })).vouchers;
+  assert.equal(v.taxableValue, 100);
+  assert.equal(run(voucher({ inventory: [["Steel Purchase", "-50"], ["Steel Purchase", "-50"]] })).vouchers[0].taxableValue, 100);
+});
+
+test("1783: purchase and inventory mirror each other, ITC status is unknown", () => {
+  const [v] = run(voucher({
+    lines: [["Steel Purchase", "-2346695"], ["Input ITC CGST 9%", "-211203"], ["Input ITC SGST 9%", "-211203"]],
+    inventory: [["Steel Purchase", "-2346695"]],
+  })).vouchers;
+  assert.equal(v.taxableValue, 2346695);
+  assert.equal(v.grandTotal, 2769101);
+  assert.equal(v.itcClaimedIn3B, null);
+  assert.equal(v.itcEligibility, "unknown");
+});

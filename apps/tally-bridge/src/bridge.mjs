@@ -5694,8 +5694,65 @@ async function exportTargetedBillEvidenceXml(
   };
 }
 
-// Missing open bills are not proof of payment. Require one exact Sales New Ref
-// and a balanced set of signed Receipt/Payment Agst Ref allocations.
+// Report exact bill references only. An allocation is not proof of settlement or ITC.
+export function supplierAllocations(xml, ledger, invoice, target = {}) {
+  const originals = [];
+  const entries = [];
+  let otherAdvances = 0;
+  for (const voucher of extractBlocks(xml, "VOUCHER")) {
+    if (["ISCANCELLED","ISOPTIONAL"].some(tag => /^yes$/i.test(getTagText(voucher,tag)))) continue;
+    const lines = extractBlocks(voucher, "ALLLEDGERENTRIES.LIST");
+    const rows = lines.length ? lines : extractBlocks(voucher,"LEDGERENTRIES.LIST");
+    if (target.voucherDate && target.voucherNumber &&
+        parseTallyDate(getTagText(voucher,"DATE")) === target.voucherDate &&
+        getTagText(voucher,"VOUCHERNUMBER") === target.voucherNumber &&
+        getTagText(voucher,"REFERENCE") === invoice &&
+        rows.some(line=>getTagText(line,"LEDGERNAME")===ledger)) {
+      originals.push(rows.map(line=>({
+        ledger:getTagText(line,"LEDGERNAME"),
+        amount:parseTallyAmount(getTagText(line,"AMOUNT")),
+      })));
+    }
+    for (const line of rows) {
+      if (getTagText(line,"LEDGERNAME") !== ledger) continue;
+      for (const allocation of extractBlocks(line,"BILLALLOCATIONS.LIST")) {
+        const kind = getTagText(allocation,"BILLTYPE");
+        if (getTagText(allocation,"NAME") !== invoice) {
+          if (/^advance$/i.test(kind)) otherAdvances++;
+          continue;
+        }
+        entries.push({
+          date:parseTallyDate(getTagText(voucher,"DATE")),
+          type:getTagText(voucher,"VOUCHERTYPENAME") || getAttribute(voucher,"VCHTYPE"),
+          number:getTagText(voucher,"VOUCHERNUMBER"), kind,
+          amount:parseTallyAmount(getTagText(allocation,"AMOUNT")),
+        });
+      }
+    }
+  }
+  return {ledger,invoice,entries,otherAdvances,
+    voucherLines:originals.length===1 ? originals[0] : null,
+    voucherMatches:originals.length};
+}
+
+export async function supplierHistory(config, payload, readCollection = exportTallyCollection) {
+  const { companyName, invoice, invoiceDate } = payload;
+  const ledgerNames = uniquePayloadLedgerNames(payload);
+  if (!companyName || ledgerNames.length !== 1 || !invoice || invoice.length > 200 ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) || !Number.isFinite(Date.parse(invoiceDate)))
+    throw new Error("Invalid supplier invoice.");
+  const {dateFrom} = cashDiscountFinancialYearRange(null,invoiceDate);
+  const dateTo = new Date(Date.now()+19800000).toISOString().slice(0,10);
+  if (dateFrom > dateTo || Date.parse(dateTo)-Date.parse(dateFrom)>2*366*86400000)
+    throw new Error("Select a recent invoice.");
+  const {xml} = await exportTargetedBillEvidenceXml(normalizeTallyUrl(config.tallyUrl),
+    {companyName,ledgerNames,dateFrom,dateTo}, (url,options) => readCollection(url,
+      {...options,fetchFields:options.fetchFields+",IsCancelled,IsOptional"}));
+  return {success:true,result:{supplierEvidence:{
+    ...supplierAllocations(xml,ledgerNames[0],invoice,payload),invoiceDate,dateFrom,dateTo,companyName
+  }}};
+}
+
 export function verifyReminderAllocationXml(xml, ledgerName, invoice, invoiceDate) {
   let original = 0, credited = 0, sources = 0, allocations = 0, invalid = false;
   for (const voucher of extractBlocks(xml, "VOUCHER")) {
@@ -7713,7 +7770,13 @@ async function runCommand(config, command, options = {}) {
     try {
       if (!agentRuntime || command.protocolVersion !== 1 || !options.serverSupport) throw new Error("Support unavailable");
       const { action, value } = command.payload || {};
-      if (action === "voucher" || action === "supplier_history") {
+      if (action === "gst_invoice_evidence") {
+        const active = agentRuntime.activeIdentity;
+        if (!active?.companyGuid || active.companyGuid !== command.identity?.companyGuid ||
+            active.financialYear !== command.identity?.financialYear || active.companyName !== command.payload.companyName)
+          throw new Error("Company changed");
+        outcome = await supplierHistory(config,command.payload);
+      } else if (action === "voucher" || action === "supplier_history") {
         const identity = agentRuntime.activeIdentity;
         if (!identity || identity.companyGuid !== command.identity?.companyGuid || identity.financialYear !== command.identity?.financialYear ||
             typeof value !== "string" || !value.trim() || value.length > 120) throw new Error("Company or voucher unavailable");

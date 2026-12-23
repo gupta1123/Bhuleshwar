@@ -37,6 +37,7 @@ test("invoice query targets only one ledger, excludes unrelated bill references 
   const read=async (_,options)=>{
     calls.push(options);
     assert.equal(options.companyName,"Co");
+    if (options.tallyType==="Ledger") return "";
     assert.equal(options.tallyType,"Voucher");
     assert.match(options.formulae[0].formula,/Steel/);
     if(calls.length>1) return "";
@@ -53,4 +54,28 @@ test("invoice query targets only one ledger, excludes unrelated bill references 
   assert.equal(e.entries[0].amount,700);
   assert.equal(e.invoiceDate,date);
   await assert.rejects(supplierHistory(config,{...target,ledgerNames:["Other"]},read),/Invalid supplier/);
+});
+
+test("bridge prior year, reconcile supplier separately and keep advances off the bill",()=>{
+  const voucher=(date,type,amount,kind="",name="A",number="1")=>'<VOUCHER><DATE>'+date+'</DATE><VOUCHERTYPENAME>'+type+'</VOUCHERTYPENAME><VOUCHERNUMBER>'+number+'</VOUCHERNUMBER><REFERENCE>A</REFERENCE><ALLLEDGERENTRIES.LIST><LEDGERNAME>Steel</LEDGERNAME><AMOUNT>'+amount+'</AMOUNT>'+
+    (kind?'<BILLALLOCATIONS.LIST><NAME>'+name+'</NAME><BILLTYPE>'+kind+'</BILLTYPE><AMOUNT>'+amount+'</AMOUNT></BILLALLOCATIONS.LIST>':'')+
+    '</ALLLEDGERENTRIES.LIST></VOUCHER>';
+  const original=voucher("20260331","Purchase","118.20","New Ref");
+  const history=original+voucher("20260404","Payment","50.20 Dr","Agst Ref")+
+    voucher("20260405","Debit Note","-8","Agst Ref")+voucher("20260406","Journal","-10")+
+    voucher("20260407","Payment","-20","Advance","unrelated")+voucher("20260408","Payment","-15","On Account","")+
+    voucher("20260409","Credit Note","1 Cr","Agst Ref");
+  const target={voucherDate:"2026-03-31",voucherNumber:"1"};
+  const x=supplierAllocations(history,"Steel","A",target,{opening:500,closing:2100});
+  assert.equal(x.supplierLedger.variance,0);
+  assert.equal(x.supplierLedger.billNet,61);
+  assert.equal(x.supplierLedger.transactionCount,7);
+  assert.equal(x.otherAdvances,1);
+  assert.equal(x.supplierLedger.transactions[3].unallocated,-10);
+  assert.equal(x.supplierLedger.transactions[4].advance,-20);
+  assert.equal(x.supplierLedger.transactions[5].onAccount,-15);
+  assert.equal(JSON.stringify(x).includes("unrelated"),false);
+  for(const [data,balances] of [[history,{}],[history,{opening:0,closing:0}],[history+original,{opening:500,closing:13920}]]){
+    assert.equal(supplierAllocations(data,"Steel","A",target,balances).supplierLedger.billNet,null);
+  }
 });

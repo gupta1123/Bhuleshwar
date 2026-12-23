@@ -5694,45 +5694,94 @@ async function exportTargetedBillEvidenceXml(
   };
 }
 
-// Report exact bill references only. An allocation is not proof of settlement or ITC.
-export function supplierAllocations(xml, ledger, invoice, target = {}) {
-  const originals = [];
-  const entries = [];
-  let otherAdvances = 0;
+// Use Tally signs (credit positive), with integer paise throughout. Never assign
+// supplier-wide credits to a bill simply because its value or date is similar.
+function supplierPaise(raw) {
+  const amount = parseTallyAmount(raw);
+  if (amount == null) return null;
+  const signed = /Dr$/i.test(raw) ? -Math.abs(amount) : /Cr$/i.test(raw) ? Math.abs(amount) : amount;
+  return Math.round(signed * 100);
+}
+
+export function supplierAllocations(xml, ledger, invoice, target = {}, balances = {}) {
+  const originals = [], entries = [], transactions = [], activity = new Map();
+  let otherAdvances = 0, movement = 0, incomplete = false, reference = 0, newRefs = 0;
+  let originalRef = false, ambiguous = false;
   for (const voucher of extractBlocks(xml, "VOUCHER")) {
     if (["ISCANCELLED","ISOPTIONAL"].some(tag => /^yes$/i.test(getTagText(voucher,tag)))) continue;
     const lines = extractBlocks(voucher, "ALLLEDGERENTRIES.LIST");
     const rows = lines.length ? lines : extractBlocks(voucher,"LEDGERENTRIES.LIST");
-    if (target.voucherDate && target.voucherNumber &&
-        parseTallyDate(getTagText(voucher,"DATE")) === target.voucherDate &&
-        getTagText(voucher,"VOUCHERNUMBER") === target.voucherNumber &&
-        getTagText(voucher,"REFERENCE") === invoice &&
-        rows.some(line=>getTagText(line,"LEDGERNAME")===ledger)) {
-      originals.push(rows.map(line=>({
-        ledger:getTagText(line,"LEDGERNAME"),
-        amount:parseTallyAmount(getTagText(line,"AMOUNT")),
-      })));
-    }
-    for (const line of rows) {
-      if (getTagText(line,"LEDGERNAME") !== ledger) continue;
-      for (const allocation of extractBlocks(line,"BILLALLOCATIONS.LIST")) {
+    const party = rows.filter(line=>getTagText(line,"LEDGERNAME")===ledger);
+    if (!party.length) continue;
+    const date = parseTallyDate(getTagText(voucher,"DATE"));
+    const number = getTagText(voucher,"VOUCHERNUMBER");
+    const type = getTagText(voucher,"VOUCHERTYPENAME") || getAttribute(voucher,"VCHTYPE");
+    const original = target.voucherDate && target.voucherNumber && date===target.voucherDate &&
+      number===target.voucherNumber && getTagText(voucher,"REFERENCE")===invoice;
+    if (original) originals.push(rows.map(line=>({
+      ledger:getTagText(line,"LEDGERNAME"),
+      amount:parseTallyAmount(getTagText(line,"AMOUNT")),
+    })));
+    // Summarise unrelated activity without disclosing other bill numbers or narration.
+    const month = date?.slice(0,7) || "Unknown";
+    const key = JSON.stringify([month,type]);
+    const row = activity.get(key) ?? {month,type,count:0,debit:0,credit:0,advance:0,onAccount:0,unallocated:0};
+    const tx = {date,type,number,amount:0,advance:0,onAccount:0,unallocated:0};
+    row.count++;
+    activity.set(key,row);
+    for (const line of party) {
+      const allocations = extractBlocks(line,"BILLALLOCATIONS.LIST");
+      const amount = supplierPaise(getTagText(line.replace(/<BILLALLOCATIONS\.LIST\b[^>]*>[\s\S]*?<\/BILLALLOCATIONS\.LIST>/gi,""),"AMOUNT"));
+      if (amount===null || !date) incomplete=true;
+      if (amount!==null) {
+        movement+=amount;
+        tx.amount+=amount;
+        if (amount>0) row.credit+=amount;
+        else row.debit-=amount;
+      }
+      let allocated=0, valid=true;
+      for (const allocation of allocations) {
         const kind = getTagText(allocation,"BILLTYPE");
-        if (getTagText(allocation,"NAME") !== invoice) {
-          if (/^advance$/i.test(kind)) otherAdvances++;
-          continue;
+        const name = getTagText(allocation,"NAME");
+        const part = supplierPaise(getTagText(allocation,"AMOUNT"));
+        if (part===null) { valid=false; incomplete=true; }
+        else allocated+=part;
+        if (/^advance$/i.test(kind)) {
+          tx.advance+=part??0;
+          if (name!==invoice) otherAdvances++;
         }
-        entries.push({
-          date:parseTallyDate(getTagText(voucher,"DATE")),
-          type:getTagText(voucher,"VOUCHERTYPENAME") || getAttribute(voucher,"VCHTYPE"),
-          number:getTagText(voucher,"VOUCHERNUMBER"), kind,
-          amount:parseTallyAmount(getTagText(allocation,"AMOUNT")),
-        });
+        if (/^on account$/i.test(kind)) tx.onAccount+=part??0;
+        if (name!==invoice) continue;
+        entries.push({date,type,number,kind,amount:part===null?null:part/100});
+        if (/^new ref$/i.test(kind)) {
+          newRefs++;
+          if (original) originalRef=true;
+        } else if (!/^agst ref$/i.test(kind)) ambiguous=true;
+        reference+=part??0;
+      }
+      if (valid && amount!==null && amount!==allocated) {
+        tx.unallocated+=amount-allocated;
+        if (allocations.length) ambiguous=true;
       }
     }
+    for (const field of ["advance","onAccount","unallocated"]) row[field]+=tx[field];
+    for (const field of ["amount","advance","onAccount","unallocated"]) tx[field]/=100;
+    if (transactions.length<2000) transactions.push(tx);
   }
+  const {opening=null,closing=null} = balances;
+  const variance = incomplete || opening===null || closing===null ? null : closing-opening-movement;
+  const billNet = originalRef && originals.length===1 && newRefs===1 && !ambiguous && variance===0 ? reference/100 : null;
   return {ledger,invoice,entries,otherAdvances,
-    voucherLines:originals.length===1 ? originals[0] : null,
-    voucherMatches:originals.length};
+    voucherLines:originals.length===1 ? originals[0] : null, voucherMatches:originals.length,
+    supplierLedger:{
+      transactions:transactions.sort((a,b)=>String(a.date).localeCompare(String(b.date))),
+      incomplete,transactionCount:[...activity.values()].reduce((sum,r)=>sum+r.count,0),
+      opening:opening===null?null:opening/100,closing:closing===null?null:closing/100,
+      variance:variance===null?null:variance/100, billNet,
+      activity:[...activity.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(r=>({
+        ...r,debit:r.debit/100,credit:r.credit/100,advance:r.advance/100,onAccount:r.onAccount/100,unallocated:r.unallocated/100
+      }))
+    }};
 }
 
 export async function supplierHistory(config, payload, readCollection = exportTallyCollection) {
@@ -5741,15 +5790,30 @@ export async function supplierHistory(config, payload, readCollection = exportTa
   if (!companyName || ledgerNames.length !== 1 || !invoice || invoice.length > 200 ||
       !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate) || !Number.isFinite(Date.parse(invoiceDate)))
     throw new Error("Invalid supplier invoice.");
-  const {dateFrom} = cashDiscountFinancialYearRange(null,invoiceDate);
+  const {dateFrom:invoiceStart} = cashDiscountFinancialYearRange(null,invoiceDate);
   const dateTo = new Date(Date.now()+19800000).toISOString().slice(0,10);
-  if (dateFrom > dateTo || Date.parse(dateTo)-Date.parse(dateFrom)>2*366*86400000)
+  const currentStart = cashDiscountFinancialYearRange(null,dateTo).dateFrom;
+  const priorStart = (Number(currentStart.slice(0,4))-1)+"-04-01";
+  const dateFrom = invoiceStart < priorStart ? invoiceStart : priorStart;
+  if (invoiceDate > dateTo || Date.parse(dateTo)-Date.parse(dateFrom)>2*366*86400000)
     throw new Error("Select a recent invoice.");
   const {xml} = await exportTargetedBillEvidenceXml(normalizeTallyUrl(config.tallyUrl),
     {companyName,ledgerNames,dateFrom,dateTo}, (url,options) => readCollection(url,
       {...options,fetchFields:options.fetchFields+",IsCancelled,IsOptional"}));
+  const ledger = ledgerNames[0];
+  const balanceXml = await readCollection(normalizeTallyUrl(config.tallyUrl),{
+    collectionName:"GST supplier balances",tallyType:"Ledger",companyName,dateFrom,dateTo,
+    fetchFields:"Name,OpeningBalance,ClosingBalance",
+    formulae:[{name:"SelectedSupplier",formula:buildRequestedLedgerFormula([ledger],["$Name"])}],
+    filterNames:["SelectedSupplier"]
+  });
+  const matches=extractBlocks(balanceXml,"LEDGER").filter(block=>getAttribute(block,"NAME")===ledger || getTagText(block,"NAME")===ledger);
+  const balances=matches.length===1 ? {
+    opening:supplierPaise(getTagText(matches[0],"OPENINGBALANCE")),
+    closing:supplierPaise(getTagText(matches[0],"CLOSINGBALANCE"))
+  } : {};
   return {success:true,result:{supplierEvidence:{
-    ...supplierAllocations(xml,ledgerNames[0],invoice,payload),invoiceDate,dateFrom,dateTo,companyName
+    ...supplierAllocations(xml,ledger,invoice,payload,balances),invoiceDate,dateFrom,dateTo,companyName
   }}};
 }
 

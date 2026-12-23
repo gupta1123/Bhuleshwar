@@ -124,7 +124,7 @@ export function Drawer({ open, onClose, title, subtitle, badges, footer, childre
           </div>
         </div>
         <div className="flex-1 overflow-y-auto px-[18px] py-4">{children}</div>
-        {footer && <div className="max-h-[46dvh] shrink-0 overflow-y-auto border-t border-[#ece6dc] bg-[#fbfaf8] px-[18px] pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">{footer}</div>}
+        {footer && <div className="[body:has(#nl-badge-frame)_&]:mb-16 max-h-[46dvh] shrink-0 overflow-y-auto border-t border-[#ece6dc] bg-[#fbfaf8] px-[18px] pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">{footer}</div>}
       </aside>
     </>
   );

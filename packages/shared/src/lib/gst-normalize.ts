@@ -87,7 +87,7 @@ function makeCanonical(o) {
     period: o.period,
     docType: o.docType || 'inv',
     rcm: !!o.rcm,
-    itcAvailable: o.itcAvailable || 'Y',
+    itcAvailable: o.source === 'books' ? null : o.itcAvailable || 'Y',
     reason: o.reason || '',
     reasonLabel: o.reason ? REASONS[o.reason] || o.reason : '',
     pos: o.pos || '',
@@ -96,8 +96,8 @@ function makeCanonical(o) {
     /** True for ISD/TDS-style credits that belong to a different return. */
     excluded: !!o.excluded,
     tax,
-    claimed: o.claimed !== false && o.source === 'books' ? !!o.claimed : false,
-    eligibility: o.eligibility || 'eligible',
+    claimed: typeof o.claimed === 'boolean' ? o.claimed : null,
+    eligibility: o.eligibility || 'unknown',
     voucherNumber: o.voucherNumber || '',
     raw: o.raw || null,
   };
@@ -153,9 +153,18 @@ function itemsToTax(items) {
 
 // ------------------------------------------------------------------ sources
 /** Tally purchase register -> CanonicalInvoice[] */
+export function nextBookPeriod(period: string) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return '';
+  const [year, month] = period.split('-').map(Number);
+  return new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7);
+}
+
 function fromBooks(payload) {
   if (!payload || !Array.isArray(payload.vouchers)) return [];
-  return payload.vouchers.map((v) => makeCanonical({
+  // Older connector exports asserted a claim for every voucher.
+  return payload.vouchers.map(raw => /^Tally/i.test(payload.system || '') || raw.voucherType
+    ? { ...raw, itcClaimedIn3B: null, itcEligibility: 'unknown' } : raw
+  ).map((v) => makeCanonical({
     key: key(v.partyGSTIN, v.supplierInvoiceNo, v.docType === 'crn' ? 'crn' : (v.docType === 'imp' ? 'imp' : 'inv')),
     source: 'books',
     gstin: gstin(v.partyGSTIN),

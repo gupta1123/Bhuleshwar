@@ -29,6 +29,10 @@ type ConnectionSummary = { id?: string; lastCompanyName?: string | null; bridgeC
 // The saved company choice can point at a connector that was since replaced.
 // Fall back to the company the live connector has loaded in Tally.
 export async function resolveGstScope(onChoices?: (choices: GstScopeInput[]) => void, current?: GstScopeInput): Promise<GstScopeInput | null> {
+  if (process.env.NODE_ENV === "development" && typeof window !== "undefined" &&
+      window.location.origin === "http://127.0.0.1:3026" && new URLSearchParams(window.location.search).has("snapshot")) {
+    return { connectionId: "local-snapshot", companyName: "BSAPL - F.Y. 2025-2027" };
+  }
   if (isGstDemo()) return DEMO_SCOPE;
   const saved = readGstScope();
 
@@ -76,6 +80,16 @@ export async function gstCall<T = Record<string, unknown>>(
   scope: GstScopeInput,
   params: Record<string, unknown> = {},
 ): Promise<T> {
+  if (process.env.NODE_ENV === "development" && scope.connectionId === "local-snapshot") {
+    if (method === "GET" && path === "/api/gst/reconcile") {
+      const res = await fetch("http://127.0.0.1:3028/saved", { cache: "no-store", credentials: "omit" });
+      if (!res.ok) throw new Error("Local snapshot unavailable");
+      return { result: await res.json() } as T;
+    }
+    if (method === "GET" && path === "/api/gst/readiness") return { months: [] } as T;
+    if (method === "GET" && path === "/api/gst/suppliers") return { suppliers: [] } as T;
+    throw new Error("Read-only snapshot");
+  }
   const merged = { ...scope, ...params };
   if (isGstDemo()) return (await demoGstCall(method, path, merged)) as T;
   let response: Response;
@@ -150,7 +164,7 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
+export type GstSide = { laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
 export type GstDecision = { decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
 
 export type GstItem = {
@@ -162,6 +176,7 @@ export type GstItem = {
 export type GstSupplierRow = { gstin: string; name: string; invoices: number; exceptions: number; claimed: number; available: number; atRisk: number; filer: string };
 
 export type GstRun = {
+  portalItems?: GstItem[];
   run: { id: string; createdAt: string; gstin: string; periods: string[]; booksAsOf: string | null; dataVersions: Record<string, string>;
     totals: {
       summary: Record<string, number | string>;

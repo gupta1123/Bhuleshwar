@@ -1,17 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Info } from "lucide-react";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { AppShell } from "@/components/dashboard/AppShell";
-import { SelectDropdown } from "@/components/ui/select-dropdown";
+import { type DataAction, MonthBar, monthsOf, financialYear } from "./MonthBar";
 import { PageHeader } from "@/components/dashboard/PageHeader";
-import { Check, Loader2, Play, Plug, RefreshCw, Settings } from "lucide-react";
+import { Loader2, Plug, Settings } from "lucide-react";
 import {
   ago, gstCall, isGstDemo, periodLabel, recentPeriods, resolveGstScope,
   type GstMonth, type GstRun, type GstScopeInput,
 } from "@/lib/gst-client";
 import { OverviewView, ReviewView, scopeRun } from "./GstViews";
 import { ConnectView, SettingsView, SuppliersView } from "./GstAdminViews";
-import { Alert, btn, btnPrimary, Drawer, Empty, Panel, th, td } from "./gst-ui";
+import { Alert, btn, btnPrimary, Drawer, Empty } from "./gst-ui";
 import { apiFetch } from "@/lib/api-client";
 
 const TABS = ["Overview", "Review", "Suppliers", "Connect", "Settings"] as const;
@@ -21,7 +24,11 @@ const TAB_LABEL: Partial<Record<Tab, string>> = { Review: "Invoices", Connect: "
 // GSTR-2B for a month is generated on the 14th of the next month, so a month cannot be reconciled before then.
 const availableFrom = (period: string) => { const [y, m] = period.split("-").map(Number); return new Date(y, m, 14); };
 const isAvailable = (period: string) => Date.now() >= availableFrom(period).getTime();
-const availText = (period: string) => `GSTR-2B for ${periodLabel(period).split(" ")[0]} is available from ${availableFrom(period).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`;
+const availText = (period: string) => `GSTR-2B for ${periodLabel(period).split(" ")[0]} is expected on ${availableFrom(period).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}`;
+
+const importTime = (time: number) => Number.isFinite(time) ? new Date(time).toLocaleString("en-IN", {
+  day:"numeric", month:"short", year:"numeric", hour:"numeric", minute:"2-digit", timeZone:"Asia/Kolkata",
+}) + " IST" : "";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -37,7 +44,7 @@ export default function GstReconciliationPage() {
   const [choices, setChoices] = useState<GstScopeInput[] | null>(null);
   const [scope, setScope] = useState<GstScopeInput | null>(null);
   useEffect(() => {
-    if (!scope || isGstDemo()) return;
+    if (!scope || scope.connectionId === "local-snapshot" || isGstDemo()) return;
     if (!scope.connectionId) { setTallyOffline(true); return; }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -55,17 +62,21 @@ export default function GstReconciliationPage() {
   }, [scope]);
   const [tab, setTab] = useState<Tab>("Overview");
   const [bucket, setBucket] = useState("needs");
+  const [mode,setMode] = useState<DataAction | "import">("import");
   const [setupOpen, setSetupOpen] = useState(false);
-  const [viewMonths, setViewMonths] = useState<string[]>([]);
+  const [reviewKey, setReviewKey] = useState(0);
   const [reviewQuery, setReviewQuery] = useState("");
-  const [viewYear, setViewYear] = useState<number | null>(null);
-  const [periods, setPeriods] = useState<string[]>(() => recentPeriods(3).slice(1, 3));
+  const [periods, setPeriods] = useState<string[]>(() => [recentPeriods(3).find(isAvailable)!]);
+  const period = periods[0];
+  const [history,setHistory] = useState<{id:string;periods:string[]}[]>([]);
+  const [past,setPast] = useState<GstRun|null>(null);
   const [months, setMonths] = useState<GstMonth[]>([]);
   const [run, setRun] = useState<GstRun | null>(null);
   const [busy, setBusy] = useState("");
   const [pct, setPct] = useState(0);
   const [error, setError] = useState("");
   // Until the saved result has loaded, nothing on the page may say "not saved" or offer a run.
+  const [loadFailed,setLoadFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLSpanElement>(null);
@@ -78,10 +89,9 @@ export default function GstReconciliationPage() {
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [menuOpen]);
-  const shown = useMemo(() => recentPeriods(6), []);
   const picked = useRef(false);
-  const thisYearNow = new Date().getFullYear();
-  const [setupYear, setSetupYear] = useState(thisYearNow);
+  const currentFY = financialYear(recentPeriods(1)[0]);
+  const years = useMemo(()=>[currentFY-1,currentFY],[currentFY]);
   const [gstStatus, setGstStatus] = useState<{ connected?: boolean; status?: string; sessionExpiry?: string | null; dailyCap?: number } | null>(null);
 
   // The connector may still be reconnecting when the page opens, so keep looking until a company shows up.
@@ -105,10 +115,21 @@ export default function GstReconciliationPage() {
 
   const loadSaved = useCallback(async (current: GstScopeInput) => {
     const latest = await gstCall<{ result: GstRun | null }>("GET", "/api/gst/reconcile", current);
-    const yrs = Array.from(new Set([thisYearNow - 1, thisYearNow, ...(latest.result?.run.periods ?? []).map((q) => Number(q.slice(0, 4)))]));
-    const wanted = Array.from(new Set([...shown, ...(latest.result?.run.periods ?? []), ...yrs.flatMap((y) => Array.from({ length: 12 }, (_, i) => `${y}-${String(i + 1).padStart(2, "0")}`))])).sort();
-    gstCall<{ connected?: boolean; status?: string; sessionExpiry?: string | null; dailyCap?: number }>("GET", "/api/gst/status", current).then(setGstStatus).catch(() => undefined);
-    const ready = await gstCall<{ months: GstMonth[] }>("GET", "/api/gst/readiness", current, { periods: wanted.join(",") });
+    const wanted = years.flatMap(monthsOf);
+    const snapshot = current.connectionId === "local-snapshot";
+    if (!snapshot) gstCall<typeof gstStatus>("GET", "/api/gst/status", current).then(setGstStatus).catch(() => undefined);
+    const versions = latest.result?.run.dataVersions ?? {};
+    const ready = snapshot ? {months:wanted.map(period=>{
+      const source = (key:string) => {
+        const fetchedAt = versions[key+":"+period];
+        return fetchedAt ? {fetchedAt,isFinal:false,voucherCount:0} : null;
+      };
+      return {period,books:source("books"),gstr2b:source("gstr2b"),gstr2a:source("gstr2a"),gstr3b:source("gstr3b")};
+    })} : await gstCall<{months:GstMonth[]}>("GET","/api/gst/readiness",current,{periods:wanted.join(",")});
+    if (!snapshot && !isGstDemo()) {
+      const response = await gstCall<{runs:typeof history}>("GET","/api/gst/reconcile",current,{history:"1"});
+      setHistory(response.runs);
+    }
     setMonths(ready.months);
     setRun(latest.result);
     // First load: start from the months the last run used, else the months that already have saved data.
@@ -117,29 +138,33 @@ export default function GstReconciliationPage() {
       const fromRun = latest.result?.run.periods ?? [];
       const withData = ready.months.filter((m) => m.books || m.gstr2b).map((m) => m.period);
       const start = fromRun.length ? fromRun : withData;
-      if (start.length) setPeriods([...start].sort());
+      const last = start.filter(p=>wanted.includes(p)).sort().pop();
+      if (last) setPeriods([last]);
     }
-  }, [shown, thisYearNow]);
+  }, [years]);
 
   useEffect(() => {
     if (!scope) return;
-    loadSaved(scope).catch((e: Error) => setError(e.message)).finally(() => setLoaded(true));
+    setLoadFailed(false);
+    loadSaved(scope).catch((e: Error) => {setLoadFailed(true);setError(e.message);}).finally(() => setLoaded(true));
   }, [scope, loadSaved]);
 
 
-  const viewPicked = useRef(false);
-  useEffect(() => {
-    const last = [...(run?.run.periods ?? [])].sort().pop();
-    if (viewPicked.current || !last) return;
-    viewPicked.current = true;
-    setViewYear(Number(last.slice(0, 4)));
-    setViewMonths([last]);
-  }, [run]);
-
+  const pastId = run?.run.periods.includes(period) ? undefined : history.find(h=>h.periods.includes(period))?.id;
+  useEffect(()=>{
+    if (!scope || !pastId) return;
+    let cancelled = false;
+    gstCall<{result:GstRun|null}>("GET","/api/gst/reconcile",scope,{runId:pastId})
+      .then(r=>{if(!cancelled) setPast(r.result);})
+      .catch(e=>{if(!cancelled)setError(e.message);});
+    return ()=>{cancelled=true;};
+  },[pastId,scope]);
   const byPeriod = useMemo(() => new Map(months.map((m) => [m.period, m])), [months]);
+  const [readNext,setReadNext] = useState(false);
+  const [year,monthNumber] = period.split("-").map(Number);
+  const nextPeriod = new Date(Date.UTC(year,monthNumber,1)).toISOString().slice(0,7);
+  const canReadNext = nextPeriod <= recentPeriods(1)[0] && !byPeriod.get(nextPeriod)?.gstr2b;
   const chosen = useMemo(() => periods.filter(isAvailable).sort(), [periods]);
-  const setupYears = Array.from(new Set([thisYearNow - 1, thisYearNow, ...(run?.run.periods ?? []).map((q) => Number(q.slice(0, 4)))])).sort();
-  const anySaved = months.some((m) => m.books || m.gstr2b || m.gstr2a || m.gstr3b);
   const gstOk = !!gstStatus?.connected && gstStatus.status !== "expired" && (!gstStatus.sessionExpiry || new Date(gstStatus.sessionExpiry).getTime() > Date.now());
   const missingCalls = useMemo(() => chosen.reduce((sum, p) => {
     const m = byPeriod.get(p);
@@ -158,21 +183,23 @@ export default function GstReconciliationPage() {
     throw new Error("Tally is taking too long. Check the connector is running and try again.");
   }
 
-  // refreshBooks = "Re-read from Tally": Tally only. It never asks for a GST return, even a missing one;
-  // the normal Run is the only path that can spend GST calls, and it shows the count first.
-  async function sync(refreshBooks: boolean) {
-    if (!scope || !chosen.length) return;
-    const needsTally = refreshBooks || chosen.some((p) => !byPeriod.get(p)?.books);
+  // Only an explicit import can request portal data.
+  async function sync(operation: "import" | "refresh" | "recalculate") {
+    const refreshBooks = operation === "refresh";
+    if (!scope || scope.connectionId==="local-snapshot" || busy || !chosen.length) return;
+    const needsTally = refreshBooks || (operation === "import" && chosen.some((p) => !byPeriod.get(p)?.books));
     if (tallyOffline && needsTally) {
       setError("Tally is not connected. Reconnect the Bhuleshwar Local Agent to read purchases from Tally. Saved results stay available.");
       return;
     }
     setError("");
-    const total = chosen.length * (refreshBooks ? 1 : 4) + 1;
+    const extra = refreshBooks && canReadNext && readNext;
+    const total = Number(extra) + chosen.length * (operation === "import" ? 4 : refreshBooks ? 1 : 0) + 1;
     let done = 0;
     const step = (message: string) => { setBusy(message); setPct(Math.round((done / total) * 100)); };
     try {
       for (const period of chosen) {
+        if (operation === "recalculate") break;
         const month = byPeriod.get(period);
         if (refreshBooks || !month?.books) {
           step(`Reading ${periodLabel(period)} purchases from Tally…`);
@@ -193,12 +220,19 @@ export default function GstReconciliationPage() {
           done += 1;
         }
       }
+      if (extra) {
+        step(`Checking ${periodLabel(nextPeriod)} bookings…`);
+        await readBooks(scope,nextPeriod);
+        done++;
+      }
       step("Matching invoices…");
-      const result = await gstCall<{ state: string; missing?: { kind: string; period: string }[] }>("POST", "/api/gst/reconcile", scope, { periods: chosen });
+      const saved = months.filter(m=>m.books && m.gstr2b && financialYear(m.period)===financialYear(period)).map(m=>m.period);
+      const matchPeriods = [...new Set([...saved,...chosen])].sort();
+      const result = await gstCall<{ state: string; missing?: { kind: string; period: string }[] }>("POST", "/api/gst/reconcile", scope, { periods: matchPeriods });
       if (result.state === "incomplete") {
         const gaps = (result.missing ?? []).map((m) => `${m.kind === "gstr2b" ? "GSTR-2B" : m.kind} for ${periodLabel(m.period)}`).join(", ");
         throw new Error(refreshBooks
-          ? `Tally was re-read, but ${gaps} is not saved yet, so nothing was matched. Use Run to fetch it (this uses GST calls).`
+          ? `Tally was re-read, but ${gaps} is not saved yet, so nothing was matched. Check the missing sources before importing.`
           : `Still missing: ${gaps}.`);
       }
       await loadSaved(scope);
@@ -216,37 +250,62 @@ export default function GstReconciliationPage() {
 
   const refreshRun = useCallback(async () => {
     if (!scope) return;
-    const latest = await gstCall<{ result: GstRun | null }>("GET", "/api/gst/reconcile", scope);
-    setRun(latest.result);
-  }, [scope]);
+    const latest = await gstCall<{result:GstRun|null}>("GET","/api/gst/reconcile",scope,pastId?{runId:pastId}:{});
+    if(pastId) setPast(latest.result); else setRun(latest.result);
+  }, [scope,pastId]);
 
-  // Solution Nyx takes roughly 30 seconds to 2.5 minutes per month to filter in Tally.
-  const rereadLabel = `Re-read ${chosen.length === 1 ? periodLabel(chosen[0]) : `${chosen.length} months`} from Tally (about ${Math.max(1, Math.round(chosen.length * 0.5))}–${Math.max(2, Math.ceil(chosen.length * 2.5))} min)`;
-  const toggle = (p: string) => setPeriods((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p].sort()).slice(-12));
-  const thisYear = new Date().getFullYear();
-  const dataYears = run ? Array.from(new Set(run.run.periods.map((p) => Number(p.slice(0, 4))))).sort() : [];
-  const year = viewYear ?? (dataYears.includes(thisYear) || !dataYears.length ? thisYear : dataYears[dataYears.length - 1]);
-  const yearPeriods = run ? run.run.periods.filter((p) => p.startsWith(String(year))) : [];
-  const yearRun = useMemo(() => (run && yearPeriods.length ? scopeRun(run, yearPeriods) : null), [run, yearPeriods.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
-  const view = useMemo(() => (yearRun ? scopeRun(yearRun, viewMonths.filter((p) => yearPeriods.includes(p))) : null), [yearRun, viewMonths]); // eslint-disable-line react-hooks/exhaustive-deps
+  const active = pastId ? (past?.run.id===pastId ? past : null) : run;
+  const view = useMemo(()=>active?.run.periods.includes(period)?scopeRun(active,[period]):null,[active,period]);
   const openCount = view ? view.items.filter((i) => i.bucket !== "matched" && !["accept", "reject"].includes(i.decision?.decision ?? "")).length : 0;
   const badges: Partial<Record<Tab, { n: number; tone: "bad" | "stone" }>> = view
     ? { Review: { n: openCount, tone: openCount ? "bad" : "stone" }, Suppliers: { n: view.run.totals.suppliers.length, tone: "stone" } }
     : {};
-  const monthSel = viewMonths.filter((p) => yearPeriods.includes(p));
-  const pickYear = (y: number) => { setViewYear(y); setViewMonths([]); };
-  const runPeriods = run?.run.periods ?? [];
-  const periodOptions = Array.from(new Set(runPeriods.map((q) => Number(q.slice(0, 4))))).sort((a, b) => b - a).flatMap((y) => {
-    const inYear = runPeriods.filter((q) => q.startsWith(String(y))).sort().reverse();
-    return [...(inYear.length > 1 ? [{ value: `y:${y}`, label: `All of ${y}` }] : []), ...inYear.map((q) => ({ value: `p:${q}`, label: periodLabel(q) }))];
-  });
-  const periodValue = monthSel.length === 1 ? `p:${monthSel[0]}` : yearPeriods.length === 1 ? `p:${yearPeriods[0]}` : `y:${year}`;
-  const pickPeriod = (v: string) => {
-    if (v.startsWith("y:")) { pickYear(Number(v.slice(2))); return; }
-    const q = v.slice(2);
-    setViewYear(Number(q.slice(0, 4)));
-    setViewMonths([q]);
+  const snapshot = scope?.connectionId==="local-snapshot";
+  const month = byPeriod.get(period);
+  const status = (p:string) => {
+    const m = byPeriod.get(p);
+    const data = [run,past].find(r=>r?.run.periods.includes(p));
+    if(data) return data.items.some(i=>i.period===p && i.bucket!=="matched" && !["accept","reject"].includes(i.decision?.decision??""))?"Needs review":"Reviewed";
+    if(history.some(h=>h.periods.includes(p))) return "Saved";
+    if(!isAvailable(p)) return "Upcoming";
+    if(m?.books && m.gstr2b) return "Ready to match";
+    if(SOURCES.some(k=>m?.[k])) return "Partial data";
+    return "Not imported";
   };
+  const select = (p:string) => {
+    setPeriods([p]); setBucket(status(p)==="Reviewed"?"all":"needs"); setReviewQuery(""); setError("");
+  };
+  const state = status(period);
+  const complete = SOURCES.every(k=>!!month?.[k]);
+  const lastImport = Math.max(...SOURCES.map(k=>Date.parse(month?.[k]?.fetchedAt ?? "")));
+  const showData = (next: typeof mode) => {
+    if (!busy) setMode(next);
+    setSetupOpen(true);
+  };
+  const openSetup = () => showData("import");
+  const showInvoices = () => {
+    setBucket(openCount ? "needs" : "all");
+    setReviewQuery("");
+    setReviewKey(key => key + 1);
+    setTab("Review");
+  };
+  const setupLabel = state === "Not imported" ? "Start reconciliation"
+    : state === "Partial data" ? "Complete import"
+    : state === "Ready to match" ? "Reconcile month" : "Complete import";
+  const drawerTitle = {import:setupLabel,sources:"Data sources",refresh:"Refresh from Tally",recalculate:"Recalculate reconciliation"}[mode];
+  const action = busy ? { label: "Show progress", onClick: openSetup }
+    : view && tab==="Review" ? undefined
+    : view ? { label: openCount ? "Review differences" : "View results", onClick: showInvoices }
+    : pastId || state === "Upcoming" ? undefined
+    : { label: setupLabel, onClick: openSetup };
+  const sourceDates = (
+    <dl className="divide-y divide-stone-200 rounded-lg border border-stone-200 px-3 text-xs tabular-nums">
+      {SOURCES.map(k => <div key={k} className="flex flex-wrap justify-between gap-x-2 gap-y-1 py-2.5">
+        <dt className="font-medium">{SOURCE_LABEL[k]}</dt>
+        <dd>{month?.[k] ? importTime(Date.parse(month[k]!.fetchedAt)) || "Saved" : "Not imported"}</dd>
+      </div>)}
+    </dl>
+  );
   const dataTab = ["Overview", "Review", "Suppliers"].includes(tab);
 
   return (
@@ -255,27 +314,38 @@ export default function GstReconciliationPage() {
         <div className="mx-auto flex w-full max-w-[1540px] flex-col gap-4">
           <PageHeader
             title="GST Reconciliation"
+            className="max-sm:[&>div>div]:flex-col max-sm:[&>div>div]:items-start"
             badge={scope ? (
               <>
-                {isGstDemo() && (
+                {!snapshot && isGstDemo() && (
                   <span className="flex items-center gap-1.5 rounded-lg border border-[#e9d5a0] bg-[#fdf6e3] px-2.5 py-1 text-xs font-medium text-[#7a5b12] shadow-sm" title="Sample data. Nothing comes from your GST account or Tally.">
                     Demo <a href="?demo=0" className="underline">Exit</a>
                   </span>
                 )}
-                <span className="flex items-center gap-1.5 text-xs font-medium text-[#3d3530]">
-                  <i className="h-1.5 w-1.5 rounded-full bg-[#16a34a]" />{scope.companyName}
+                <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-[#3d3530]">
+                  {scope.companyName}
                 </span>
               </>
             ) : undefined}
-            actions={scope && loaded ? (
+            actions={snapshot ? (
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button className="inline-flex items-center gap-1 rounded-md border border-stone-300 px-2 py-1 text-xs font-medium text-stone-700 hover:bg-white">
+                    Preview <Info size={13}/>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" collisionPadding={12} aria-label="Preview details" className="rounded-xl bg-white text-[13px] leading-relaxed text-stone-700">
+                  Read-only data saved before the Tally connector fix. Imported taxable values may be overstated.
+                </PopoverContent>
+              </Popover>
+            ) : scope && loaded && !loadFailed ? (
               <span className="flex items-center gap-3 text-[12.5px] text-[#6b6157]">
                 {busy ? (
                   <button onClick={() => setSetupOpen(true)} className="flex items-center gap-2 text-[#3d3530]" aria-live="polite" title="Show progress">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /><span className="max-w-[34ch] truncate">{busy}</span>
                     <span className="h-1 w-16 overflow-hidden rounded-full bg-[#e8e0d4]"><i className="block h-full bg-[#16a34a] transition-[width] duration-300" style={{ width: `${Math.max(6, pct)}%` }} /></span>
                   </button>
-                ) : run && <span className="hidden sm:inline">Matched {ago(run.run.createdAt)}</span>}
-                {run && !setupOpen && !busy && <button onClick={() => setSetupOpen(true)} className="font-medium text-[#3d3530] underline decoration-dotted underline-offset-2 hover:text-[#1a1a1a]">Update months</button>}
+                ) : view && <span className="hidden sm:inline">Matched {ago(view.run.createdAt)}</span>}
                 <span className="relative" ref={menuRef}>
                   <button onClick={() => setMenuOpen((o) => !o)} aria-haspopup="menu" aria-expanded={menuOpen} aria-label="GST account and settings"
                     className="grid h-8 w-8 place-items-center rounded-lg text-[#3d3530] hover:bg-[#ede6d9] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c9a86a]"><Settings className="h-4 w-4" /></button>
@@ -302,7 +372,7 @@ export default function GstReconciliationPage() {
             </div>
           ) : !scope ? (
             <Empty icon={<Plug className="h-7 w-7" />} title="No Tally company found" text="No Tally company has been connected to this account yet. Set up the Tally Connector (Bhuleshwar Local Agent) with your company loaded, then return here. This page picks it up on its own." action={<a href="/tally-prime?view=connection" className={btn}>Open Tally Connector</a>} />
-          ) : !loaded ? (
+          ) : loadFailed ? <Alert tone="bad">Could not load saved results. {error} <button className="underline" onClick={()=>location.reload()}>Retry</button></Alert> : !loaded ? (
             <div className="flex items-center gap-2.5 rounded-xl border border-[#ded8d0] bg-white px-4 py-6 text-[13px] text-[#3d3530]" aria-live="polite">
               <Loader2 className="h-4 w-4 animate-spin" />Loading your saved reconciliation…
             </div>
@@ -314,181 +384,73 @@ export default function GstReconciliationPage() {
                   <a href="/tally-prime?view=connection" className="font-medium underline">Open Tally Connector</a>
                 </Alert>
               )}
-              {!run && !["Connect", "Settings"].includes(tab) && (
-              <Panel title="Months to reconcile"
-                action={anySaved ? <button onClick={() => sync(true)} disabled={!!busy || !chosen.length || tallyOffline} className={btn} title="Reads the selected months from Tally again and re-matches them with the saved GST data. No GST calls. Tally is busy while it runs."><RefreshCw className="h-3 w-3" />{rereadLabel}</button> : undefined}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <SelectDropdown size="sm" value={String(setupYear)} onChange={(v) => setSetupYear(Number(v))} options={setupYears.map((y) => ({ value: String(y), label: String(y) }))} className="w-24" />
-                  {gstStatus && (gstOk
-                    ? <span className="flex items-center gap-2 text-[12px] text-[#065f46]"><i className="h-1.5 w-1.5 rounded-full bg-[#16a34a]" />GST account connected until {new Date(gstStatus.sessionExpiry as string).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}<button onClick={() => { setTab("Connect"); setSetupOpen(false); }} className="text-[#6b6157] underline">Manage</button></span>
-                    : <span className="flex items-center gap-2 text-[12px] text-[#78350f]"><i className="h-1.5 w-1.5 rounded-full bg-[#d97706]" />GST account is not connected. Returns cannot be fetched yet.<button onClick={() => { setTab("Connect"); setSetupOpen(false); }} className={btn}>Connect</button></span>)}
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                  {Array.from({ length: 12 }, (_, i) => `${setupYear}-${String(i + 1).padStart(2, "0")}`).map((p) => {
-                    const ok = isAvailable(p);
-                    const m = byPeriod.get(p);
-                    const saved = m ? SOURCES.filter((k) => m[k]).length : 0;
-                    const on = chosen.includes(p);
-                    return (
-                      <button key={p} onClick={() => toggle(p)} disabled={!!busy || !ok} title={ok ? undefined : availText(p)} aria-pressed={on}
-                        className={`flex flex-col items-start gap-0.5 rounded-[10px] border px-3 py-2 text-left disabled:opacity-100 ${!ok ? "cursor-not-allowed border-[#ece6dc] bg-[#f1ede6]" : on ? "border-[#2d2d2d] bg-white shadow-[inset_0_0_0_1px_#2d2d2d]" : "border-[#ded8d0] bg-white hover:bg-[#fbfaf8]"}`}>
-                        <strong className={`flex items-center gap-1 text-xs font-semibold ${ok ? "" : "text-[#6b6157]"}`}>{periodLabel(p).split(" ")[0]}{on && <Check className="h-3 w-3" />}</strong>
-                        <small className={`text-[11.5px] ${!ok ? "text-[#6b6157]" : saved === 4 ? "text-[#065f46]" : "text-[#6b6157]"}`}>
-                          {!ok ? `From ${availableFrom(p).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : saved === 4 ? "All saved" : saved ? `${saved} of 4 saved` : "Not saved yet"}
-                        </small>
+              {error && !setupOpen && <Alert tone="bad">{error}</Alert>}
+              {dataTab && <MonthBar period={period} years={years} status={status} select={select} action={action} update={view && !complete && !busy ? openSetup : undefined}
+                loadedData={view && complete && !busy ? {timestamp:importTime(lastImport),onAction:showData} : undefined} busy={!!busy}
+                storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={isAvailable(period)}/>}
+              {mode === "recalculate" ? (
+                <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
+                  <DialogContent showClose={false} className="max-h-[85dvh] max-w-[420px] overflow-y-auto rounded-2xl border-stone-200 p-5">
+                    <DialogTitle className="text-base font-semibold text-stone-900">Recalculate {periodLabel(period)}?</DialogTitle>
+                    <DialogDescription className="mt-2 text-[13px] leading-5 text-stone-600">
+                      Match saved invoices across this financial year. No Tally refresh or GST calls.
+                    </DialogDescription>
+                    <details className="mt-3 text-[13px]">
+                      <summary className="cursor-pointer font-medium text-[#15614f]">Import dates for {periodLabel(period)}</summary>
+                      <div className="mt-2">{sourceDates}</div>
+                    </details>
+                    {error && <div className="mt-3"><Alert tone="bad">{error}</Alert></div>}
+                    {busy && <p className="mt-3 text-sm" role="status">{busy}</p>}
+                    {snapshot && <p className="mt-3 text-xs text-stone-600">Recalculation is disabled in preview.</p>}
+                    <div className="mt-4 flex justify-end gap-2">
+                      <DialogClose className={btn}>{busy ? "Hide" : "Cancel"}</DialogClose>
+                      <button className={btnPrimary} disabled={snapshot || !!busy || !chosen.length} onClick={()=>sync("recalculate")}>Recalculate</button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              ) : (
+              <Drawer open={setupOpen} title={drawerTitle+" · "+periodLabel(period)} onClose={()=>setSetupOpen(false)}>
+                <div className="space-y-4 text-sm">
+                  {mode==="sources" ? <p>Each date shows when we last imported that source. Changes made since then may be missing.</p>
+                   : mode==="refresh" ? <p>Read {periodLabel(period)} purchases again from Tally, then match against saved GST returns.</p>
+                   : <p>Only missing sources for {periodLabel(period)} will be requested.</p>}
+                  {mode!=="sources" && <p>Matching includes saved Tally and GSTR-2B pairs from this financial year.</p>}
+                  {mode==="refresh" && canReadNext && <label className="flex items-center gap-2">
+                    <input type="checkbox" disabled={snapshot || !!busy} checked={readNext} onChange={e=>setReadNext(e.target.checked)} />
+                    Check {periodLabel(nextPeriod)} in Tally for late bookings
+                  </label>}
+                  {sourceDates}
+                  {mode==="sources" ? <p>Viewing saved data uses 0 GST calls.</p>
+                    : !chosen.length ? <p>{availText(period)}</p>
+                    : mode!=="import" ? <>
+                      <b>GST calls · 0</b>
+                      {snapshot ? <p>Read-only preview. Updates are disabled.</p>
+                        : mode==="refresh" && tallyOffline && <p>Connect Tally to refresh purchases.</p>}
+                      <div><button className={btnPrimary} disabled={snapshot || !!busy || (mode==="refresh" && tallyOffline)} onClick={()=>sync(mode)}>
+                        Refresh and match
+                      </button></div>
+                    </> : <>
+                    <b>Estimated GST calls · {missingCalls}</b>
+                    {snapshot ? <p>Read-only preview. Updates are disabled.</p> : !gstOk && missingCalls>0 && <button className={btn} onClick={()=>{setSetupOpen(false);setTab("Connect");}}>Connect GST account</button>}
+                    <div className="flex flex-wrap gap-2">
+                      <button className={btnPrimary} disabled={snapshot || !!busy || (!gstOk && missingCalls>0) || (tallyOffline && !month?.books)} onClick={()=>sync("import")}>
+                        {missingCalls || !month?.books ? "Import and match" : "Match saved data"}
                       </button>
-                    );
-                  })}
+                      {month?.books && <button className={btn} disabled={snapshot || !!busy || tallyOffline || !month.gstr2b} onClick={()=>sync("refresh")}>Re-read Tally · 0 GST calls</button>}
+                    </div>
+                  </>}
+                  {busy && <p role="status">{busy} {pct}%</p>}
+                  {error && <Alert tone="bad">{error}</Alert>}
                 </div>
-
-                {anySaved && chosen.length > 0 && (
-                  <details className="mt-4"><summary className="cursor-pointer text-[13px] font-medium text-[#3d3530]">What is saved for each month</summary>
-                  <div className="mt-2 overflow-x-auto rounded-[10px] border border-[#ece6dc]">
-                    <table className="w-full min-w-[560px] border-collapse text-left">
-                      <thead><tr><th className={th}>Month</th>{SOURCES.map((k) => <th key={k} className={th}>{SOURCE_LABEL[k]}</th>)}</tr></thead>
-                      <tbody>
-                        {chosen.map((p) => {
-                          const m = byPeriod.get(p);
-                          return (
-                            <tr key={p} className="border-b border-[#ece6dc] last:border-0">
-                              <td className={`${td} font-medium text-[#1a1a1a]`}>{periodLabel(p)}</td>
-                              {SOURCES.map((k) => {
-                                const have = m?.[k];
-                                return (
-                                  <td key={k} className={td}>
-                                    {have
-                                      ? <span className="inline-flex items-center gap-1.5 text-[#065f46]"><Check className="h-3 w-3" />{k === "books" && m?.books ? `${m.books.voucherCount} vouchers${m.books.skippedNoGstin ? ` · ${m.books.skippedNoGstin} skipped (no GSTIN)` : ""}` : "Saved"}<span className="text-[11.5px] text-[#6b6157]">{ago(have.fetchedAt)}</span></span>
-                                      : <span className="text-[#b5a99a]">Not fetched</span>}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div></details>
-                )}
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#ece6dc] pt-3">
-                  <span className="text-[12.5px] text-[#3d3530]">
-                    {!chosen.length ? "Select at least one month."
-                      : <>{chosen.length === 1 ? periodLabel(chosen[0]) : `${chosen.length} months (${periodLabel(chosen[0])} to ${periodLabel(chosen[chosen.length - 1])})`} selected. {missingCalls
-                        ? <>This will use <b>{missingCalls} GST call{missingCalls === 1 ? "" : "s"}</b>{gstStatus?.dailyCap ? ` (limit ${gstStatus.dailyCap} a day)` : ""}. Anything already saved is reused.</>
-                        : "Everything is saved. No GST calls needed."}</>}
-                  </span>
-                  <button onClick={() => sync(false)} disabled={!!busy || !chosen.length} className={`${btnPrimary} min-h-9 px-3.5 text-xs`}>
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                    {busy ? "Reconciling…" : missingCalls ? `Run (${missingCalls} GST call${missingCalls === 1 ? "" : "s"})` : "Run (no GST calls)"}
-                  </button>
-                </div>
-
-                {busy && (
-                  <div className="mt-3" aria-live="polite">
-                    <div className="h-[5px] overflow-hidden rounded-full bg-[#e8e0d4]"><i className="block h-full rounded-full bg-[#16a34a] transition-[width] duration-300" style={{ width: `${Math.max(6, pct)}%` }} /></div>
-                    <p className="mt-2 text-[12px] text-[#6b6157]">{busy}</p>
-                  </div>
-                )}
-                {error && <div className="mt-3"><Alert tone="bad">{error}</Alert></div>}
-              </Panel>
+              </Drawer>
               )}
-
-              {run && (
-                <Drawer open={setupOpen} onClose={() => setSetupOpen(false)} title="Update months"
-                  subtitle="Pick months to add or refresh. Anything already saved is reused."
-                  footer={<div className="space-y-2.5">
-                {busy && (
-                  <div className="mt-3" aria-live="polite">
-                    <div className="h-[5px] overflow-hidden rounded-full bg-[#e8e0d4]"><i className="block h-full rounded-full bg-[#16a34a] transition-[width] duration-300" style={{ width: `${Math.max(6, pct)}%` }} /></div>
-                    <p className="mt-2 text-[12px] text-[#6b6157]">{busy}</p>
-                  </div>
-                )}
-                {error && <div className="mt-3"><Alert tone="bad">{error}</Alert></div>}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-[12.5px] text-[#3d3530]">
-                    {!chosen.length ? "Select at least one month."
-                      : <>{chosen.length === 1 ? periodLabel(chosen[0]) : `${chosen.length} months (${periodLabel(chosen[0])} to ${periodLabel(chosen[chosen.length - 1])})`} selected. {missingCalls
-                        ? <>This will use <b>{missingCalls} GST call{missingCalls === 1 ? "" : "s"}</b>{gstStatus?.dailyCap ? ` (limit ${gstStatus.dailyCap} a day)` : ""}. Anything already saved is reused.</>
-                        : "Everything is saved. No GST calls needed."}</>}
-                  </span>
-                  <button onClick={() => sync(false)} disabled={!!busy || !chosen.length} className={`${btnPrimary} min-h-9 px-3.5 text-xs`}>
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-                    {busy ? "Reconciling…" : missingCalls ? `Run (${missingCalls} GST call${missingCalls === 1 ? "" : "s"})` : "Run (no GST calls)"}
-                  </button>
-                </div>
-
-                  </div>}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <SelectDropdown size="sm" value={String(setupYear)} onChange={(v) => setSetupYear(Number(v))} options={setupYears.map((y) => ({ value: String(y), label: String(y) }))} className="w-24" />
-                  {gstStatus && (gstOk
-                    ? <span className="flex items-center gap-2 text-[12px] text-[#065f46]"><i className="h-1.5 w-1.5 rounded-full bg-[#16a34a]" />GST account connected until {new Date(gstStatus.sessionExpiry as string).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}<button onClick={() => { setTab("Connect"); setSetupOpen(false); }} className="text-[#6b6157] underline">Manage</button></span>
-                    : <span className="flex items-center gap-2 text-[12px] text-[#78350f]"><i className="h-1.5 w-1.5 rounded-full bg-[#d97706]" />GST account is not connected. Returns cannot be fetched yet.<button onClick={() => { setTab("Connect"); setSetupOpen(false); }} className={btn}>Connect</button></span>)}
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-                  {Array.from({ length: 12 }, (_, i) => `${setupYear}-${String(i + 1).padStart(2, "0")}`).map((p) => {
-                    const ok = isAvailable(p);
-                    const m = byPeriod.get(p);
-                    const saved = m ? SOURCES.filter((k) => m[k]).length : 0;
-                    const on = chosen.includes(p);
-                    return (
-                      <button key={p} onClick={() => toggle(p)} disabled={!!busy || !ok} title={ok ? undefined : availText(p)} aria-pressed={on}
-                        className={`flex flex-col items-start gap-0.5 rounded-[10px] border px-3 py-2 text-left disabled:opacity-100 ${!ok ? "cursor-not-allowed border-[#ece6dc] bg-[#f1ede6]" : on ? "border-[#2d2d2d] bg-white shadow-[inset_0_0_0_1px_#2d2d2d]" : "border-[#ded8d0] bg-white hover:bg-[#fbfaf8]"}`}>
-                        <strong className={`flex items-center gap-1 text-xs font-semibold ${ok ? "" : "text-[#6b6157]"}`}>{periodLabel(p).split(" ")[0]}{on && <Check className="h-3 w-3" />}</strong>
-                        <small className={`text-[11.5px] ${!ok ? "text-[#6b6157]" : saved === 4 ? "text-[#065f46]" : "text-[#6b6157]"}`}>
-                          {!ok ? `From ${availableFrom(p).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : saved === 4 ? "All saved" : saved ? `${saved} of 4 saved` : "Not saved yet"}
-                        </small>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {anySaved && chosen.length > 0 && (
-                  <details className="mt-4"><summary className="cursor-pointer text-[13px] font-medium text-[#3d3530]">What is saved for each month</summary>
-                  <div className="mt-2 overflow-x-auto rounded-[10px] border border-[#ece6dc]">
-                    <table className="w-full min-w-[560px] border-collapse text-left">
-                      <thead><tr><th className={th}>Month</th>{SOURCES.map((k) => <th key={k} className={th}>{SOURCE_LABEL[k]}</th>)}</tr></thead>
-                      <tbody>
-                        {chosen.map((p) => {
-                          const m = byPeriod.get(p);
-                          return (
-                            <tr key={p} className="border-b border-[#ece6dc] last:border-0">
-                              <td className={`${td} font-medium text-[#1a1a1a]`}>{periodLabel(p)}</td>
-                              {SOURCES.map((k) => {
-                                const have = m?.[k];
-                                return (
-                                  <td key={k} className={td}>
-                                    {have
-                                      ? <span className="inline-flex items-center gap-1.5 text-[#065f46]"><Check className="h-3 w-3" />{k === "books" && m?.books ? `${m.books.voucherCount} vouchers${m.books.skippedNoGstin ? ` · ${m.books.skippedNoGstin} skipped (no GSTIN)` : ""}` : "Saved"}<span className="text-[11.5px] text-[#6b6157]">{ago(have.fetchedAt)}</span></span>
-                                      : <span className="text-[#b5a99a]">Not fetched</span>}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div></details>
-                )}
-
-                  {anySaved && (
-                    <p className="mt-5 border-t border-[#ece6dc] pt-4 text-[12.5px] text-[#6b6157]">
-                      Changed something in Tally? <button onClick={() => sync(true)} disabled={!!busy || !chosen.length || tallyOffline} title={tallyOffline ? "Tally is not connected" : undefined} className="inline-flex items-center gap-1 font-medium text-[#1a1a1a] underline decoration-dotted underline-offset-2 disabled:opacity-50"><RefreshCw className="h-3 w-3" />{rereadLabel}</button>. It re-matches with the GST data already saved and makes no GST calls. Tally is busy while it runs.
-                    </p>
-                  )}
-                </Drawer>
-              )}
-              {run && error && !setupOpen && <Alert tone="bad">{error}</Alert>}
-
-              {(run || tab !== "Overview") && <nav className="flex gap-0.5 overflow-x-auto border-b border-[#ded8d0]" role="tablist">
-                {TABS.filter((name) => (["Connect", "Settings"].includes(name) ? tab === name : run || name === "Overview")).map((name) => {
+              <nav className="flex gap-0.5 overflow-x-auto border-b border-[#ded8d0]" role="tablist">
+                {TABS.filter((name) => (["Connect", "Settings"].includes(name) ? tab === name : true)).map((name) => {
                   const badge = badges[name];
                   const active = tab === name;
                   return (
-                    <button key={name} role="tab" aria-selected={active} onClick={() => { setTab(name); if (name === "Review") { setBucket("needs"); setReviewQuery(""); } }}
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-3 text-[13.5px] ${active ? "border-[#2d2d2d] font-semibold text-[#1a1a1a]" : "border-transparent text-[#6b6157] hover:text-[#3d3530]"}`}>
+                    <button key={name} role="tab" aria-selected={active} onClick={() => { setTab(name); if (name === "Review") showInvoices(); }}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-1.5 sm:px-3.5 py-3 text-[12.5px] sm:text-[13.5px] ${active ? "border-[#2d2d2d] font-semibold text-[#1a1a1a]" : "border-transparent text-[#6b6157] hover:text-[#3d3530]"}`}>
                       {TAB_LABEL[name] ?? name}
                       {badge && badge.n > 0 && (
                         <span className={`rounded-full border px-[7px] py-px text-[11.5px] font-bold ${active ? "border-[#2d2d2d] bg-[#2d2d2d] text-white" : badge.tone === "bad" ? "border-[#fecaca] bg-[#fef2f2] text-[#991b1b]" : "border-[#e7e5e4] bg-[#f5f5f4] text-[#57534e]"}`}>{badge.n}</span>
@@ -496,21 +458,24 @@ export default function GstReconciliationPage() {
                     </button>
                   );
                 })}
-                {run && dataTab && periodOptions.length > 0 && (
-                  <span className="ml-auto flex items-center pl-3">
-                    {periodOptions.length === 1
-                      ? <span className="text-[13px] font-semibold text-[#1a1a1a]">{periodOptions[0].label}</span>
-                      : <SelectDropdown size="sm" value={periodValue} onChange={pickPeriod} options={periodOptions} className="w-36" />}
-                  </span>
-                )}
-              </nav>}
+              </nav>
 
-              {run && !view && ["Overview", "Review", "Suppliers"].includes(tab) && <Empty icon={<Plug className="h-7 w-7" />} title={`Nothing reconciled for ${year}`} text="Use Reconcile other months to add months for this year." />}
-              {run && view && tab === "Overview" && <OverviewView run={view} wholeRun={view === run} onRun={() => sync(false)}
+              {dataTab && !view && <div className="rounded-xl border bg-white px-5 py-10 text-center">
+                <h2 className="font-semibold">{periodLabel(period)}</h2>
+                <p className="mt-2 text-sm text-stone-600">{pastId ? (error ? "Saved results unavailable." : "Loading saved results…") : state === "Upcoming" ? availText(period)
+                  : state === "Partial data" ? "Some data is already saved. Complete the import to compare invoices."
+                  : state === "Ready to match" ? "Tally and GSTR-2B are saved. Check the sources before matching invoices."
+                  : "Start reconciliation to compare Tally purchases with GST records. You can check the estimated GST calls before importing."}</p>
+              </div>}
+              {view && tab === "Overview" && <OverviewView run={view} wholeRun={view === active} onRun={openSetup}
                 skipped={view.run.periods.reduce((n, p) => n + (byPeriod.get(p)?.books?.skippedNoGstin ?? 0), 0)}
                 onOpen={(id, gstin) => { setBucket(id ?? "needs"); setReviewQuery(gstin ?? ""); setTab("Review"); }} />}
-              {!(run && !view) && tab === "Review" && <ReviewView run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={() => sync(false)} initialQuery={reviewQuery} />}
-              {!(run && !view) && tab === "Suppliers" && <SuppliersView run={view} scope={scope} />}
+              {view && tab === "Review" && <ReviewView key={period+":"+reviewKey} run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={openSetup} initialQuery={reviewQuery}
+                onPreview={snapshot ? (key,decision,note)=>setRun(current=>current && ({
+                  ...current, items:current.items.map(i=>i.key===key && i.period===period
+                    ? {...i,decision:{decision,note,decided_by_name:"You (preview)",decided_at:new Date().toISOString()}} : i)
+                })) : undefined} />}
+              {view && tab === "Suppliers" && <SuppliersView key={period} run={view} scope={scope} />}
               {tab === "Connect" && <ConnectView scope={scope} />}
               {tab === "Settings" && <SettingsView scope={scope} />}
             </>

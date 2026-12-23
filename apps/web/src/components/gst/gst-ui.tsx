@@ -111,8 +111,8 @@ export function Drawer({ open, onClose, title, subtitle, badges, footer, childre
   if (!open) return null;
   return (
     <>
-      <div className="fixed inset-0 z-[60] bg-[rgba(20,15,10,0.3)]" onClick={onClose} aria-hidden />
-      <aside role="dialog" aria-modal="true" className="fixed bottom-0 right-0 top-0 z-[61] flex w-[760px] max-w-full sm:max-w-[96vw] flex-col border-l border-[#ded8d0] bg-white shadow-[-16px_0_44px_rgba(0,0,0,0.12)]">
+      <div className="fixed inset-0 z-[90] bg-[rgba(20,15,10,0.3)]" onClick={onClose} aria-hidden />
+      <aside role="dialog" aria-modal="true" className="fixed bottom-0 right-0 top-0 z-[91] flex w-[760px] max-w-full sm:max-w-[96vw] flex-col border-l border-[#ded8d0] bg-white shadow-[-16px_0_44px_rgba(0,0,0,0.12)]">
         <div className="flex items-start justify-between gap-3 border-b border-[#ece6dc] px-[18px] py-4">
           <div className="min-w-0">
             <h2 className="text-[15px] font-semibold leading-snug text-[#1a1a1a]">{title}</h2>
@@ -124,7 +124,7 @@ export function Drawer({ open, onClose, title, subtitle, badges, footer, childre
           </div>
         </div>
         <div className="flex-1 overflow-y-auto px-[18px] py-4">{children}</div>
-        {footer && <div className="border-t border-[#ece6dc] bg-[#fbfaf8] px-[18px] py-3">{footer}</div>}
+        {footer && <div className="max-h-[46dvh] shrink-0 overflow-y-auto border-t border-[#ece6dc] bg-[#fbfaf8] px-[18px] pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">{footer}</div>}
       </aside>
     </>
   );

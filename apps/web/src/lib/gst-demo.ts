@@ -207,7 +207,7 @@ function buildRun(periods: string[]): GstRun {
         buckets: BUCKETS.map(([id, label]) => ({ id, label, count: items.filter((i) => i.bucket === id).length })).filter((b) => b.count > 0),
         filed: periods.map((period) => {
           const perBooks = Math.round(items.filter((i) => i.period === period).reduce((s, i) => s + (i.books ? itc(i.books.tax) : 0), 0));
-          return { period, declaredIn3B: perBooks - 4200, perBooks, delta: -4200, reversedIn3B: 0 };
+          return { period, declaredIn3B: perBooks - 4200, perBooks, delta: -4200, reversedIn3B: Math.max(0, Math.round(perBooks * 0.02)) };
         }),
         suppliers,
       },

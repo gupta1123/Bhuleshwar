@@ -229,3 +229,29 @@ test('CSV export has a row per reconciliation row', () => {
   assert.equal(csv.length, result.rows.length + 1);
   assert.match(csv[0], /^GSTIN,Supplier,Invoice No/);
 });
+
+test('later Tally evidence requires one exact dated reference and stays outside totals', () => {
+  const [entry] = N.fromBooks({system:'Tally (live)', period:'2026-12', vouchers:[{
+    supplierInvoiceNo:'26-27/2045', supplierInvoiceDate:'2026-11-30', partyGSTIN:'27AAACI8271N1Z2',
+    taxableValue:100, cgst:9, sgst:9, itcClaimedIn3B:true, itcEligibility:'eligible'
+  }]});
+  assert.equal(entry.claimed, null);
+  assert.equal(entry.eligibility, 'unknown');
+  assert.equal(entry.itcAvailable, null);
+  const portal = {...entry,source:'2B', period:'2026-11',itcAvailable:'Y'};
+  const check = (laterBooks, b2=[portal]) => E.reconcile({books:[], b2, laterBooks});
+  const result = check([entry,{...entry,key:'unrelated'}]);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].bucket, 'periodShift');
+  assert.equal(result.rows[0].b2.laterBooking.period, '2026-12');
+  assert.equal(result.summary.claimed, 0);
+  assert.equal(result.summary.available, 18);
+  for (const batch of [[entry,entry],[{...entry,invoiceDate:'2026-11-29'}],[{...entry,period:'2027-01'}],[{...entry,key:'other'}]]) {
+    assert.equal(check(batch).rows[0].bucket, 'portalOnly');
+  }
+  assert.equal(check([entry],[{...portal,itcAvailable:'N'}]).rows[0].bucket,'ineligible');
+  assert.equal(N.nextBookPeriod('2026-12'),'2027-01');
+  const dup = E.reconcile({books:[entry,entry],b2:[]});
+  assert.equal(dup.rows[0].bucket,'duplicate');
+  assert.equal(dup.summary.claimed,36);
+});

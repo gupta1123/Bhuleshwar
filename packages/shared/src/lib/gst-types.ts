@@ -23,14 +23,14 @@ export interface CanonicalInvoice {
   period: string;
   docType: GstDocType;
   rcm: boolean;
-  itcAvailable: string;
+  itcAvailable: string | null;
   reason: string;
   reasonLabel: string;
   pos: string;
   imsAction: "" | "A" | "R" | "P";
   excluded: boolean;
   tax: GstTax;
-  claimed: boolean;
+  claimed: boolean | null;
   eligibility: string;
   voucherNumber: string;
   raw: unknown;

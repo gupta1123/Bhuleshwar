@@ -1,20 +1,22 @@
 "use client";
 
+import { documentBreakdown } from "./gst-figures";
+
 import { useCallback, useEffect, useState } from "react";
 import { Plug, Users } from "lucide-react";
 import { ago, gstCall, inr, type GstRun, type GstScopeInput } from "@/lib/gst-client";
-import { riskOf, SupplierPanel } from "./GstViews";
+import { isDecided, riskOf, SupplierPanel } from "./GstViews";
 import { ACTIONS_ENABLED, Alert, btn, btnPrimary, Empty, inputCls, Panel, Pill, td, th } from "./gst-ui";
 
 // The engine marks a supplier "non-filer" when even one invoice is unreported, which is wrong for a
 // supplier with most invoices matched. Show what the numbers actually say instead.
 function matchStatus(invoices: number, open: number, kind: "normal" | "notInTally" | "noGst" = "normal"): { label: string; tone: "ok" | "warn" | "bad" | "info" | "stone" } {
-  if (open === 0) return { label: "All matched", tone: "ok" };
+  if (open === 0) return { label: "No open differences", tone: "ok" };
   // Nothing to match against: every invoice is missing from Tally, or the Tally vouchers carry no GST.
   if (kind === "notInTally") return { label: "Not in Tally", tone: "info" };
   if (kind === "noGst") return { label: "No GST in Tally", tone: "stone" };
-  if (open >= invoices) return { label: "Nothing matched", tone: "bad" };
-  return { label: `${invoices - open} of ${invoices} matched`, tone: "warn" };
+  if (open >= invoices) return { label: "All need review", tone: "bad" };
+  return { label: `${open} of ${invoices} need review`, tone: "warn" };
 }
 
 type Supplier = { gstin: string; legalName: string | null; tradeName: string | null; status: string; taxpayerType: string; verifiedAt: string; warning: string | null };
@@ -25,10 +27,14 @@ export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstSc
   const [error, setError] = useState("");
   const [openGstin, setOpenGstin] = useState<string | null>(null);
   // Biggest money at risk first, then the biggest suppliers.
-  // ITC at risk is summed from the invoices, so amount differences count too (the engine's own total leaves them out).
+  // GST to check is summed from the invoices, so amount differences count too (the engine's own total leaves them out).
   const riskBy = new Map<string, number>();
-  for (const i of run?.items ?? []) riskBy.set(i.gstin, (riskBy.get(i.gstin) ?? 0) + riskOf(i));
-  const suppliers = (run?.run.totals.suppliers ?? []).map((s) => ({ ...s, atRisk: riskBy.get(s.gstin) ?? s.atRisk }))
+  for (const i of run?.items ?? []) if(!isDecided(i)) riskBy.set(i.gstin, (riskBy.get(i.gstin) ?? 0) + riskOf(i));
+  const suppliers = (run?.run.totals.suppliers ?? []).map((s) => {
+    const mine = (run?.items ?? []).filter(i=>i.gstin===s.gstin);
+    return {...s, claimed:documentBreakdown(mine,"books").total/100, atRisk:riskBy.get(s.gstin) ?? 0,
+      exceptions:mine.filter(i=>i.bucket!=="matched" && !isDecided(i)).length};
+  })
     .sort((a, b) => b.atRisk - a.atRisk || b.claimed - a.claimed);
   const gstins = suppliers.map((s) => s.gstin).join(",");
   const kindOf = (gstin: string): "normal" | "notInTally" | "noGst" => {
@@ -66,7 +72,7 @@ export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstSc
         <div className="overflow-x-auto">
         <table className="w-full min-w-[820px] border-collapse text-left">
           <thead>
-            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Invoices</th><th className={`${th} text-right`}>Need action</th><th className={`${th} text-right`}>ITC in Tally</th><th className={`${th} text-right`}>ITC at risk</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
+            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Invoices</th><th className={`${th} text-right`}>Need action</th><th className={`${th} text-right`}>Tally GST after notes</th><th className={`${th} text-right`}>GST to check</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
           </thead>
           <tbody>
             {suppliers.map((s) => {
@@ -137,7 +143,7 @@ export function ConnectView({ scope }: { scope: GstScopeInput }) {
   return (
     <div className="space-y-4">
       <Panel title="GST account" action={status?.connected ? <Pill tone={active ? "ok" : "bad"}>{active ? "Connected" : "Session ended"}</Pill> : undefined}>
-        {!status ? <p className="text-xs text-[#6b6157]">Loading…</p> : status.connected ? (
+        {!status ? <p className="text-xs text-[#6b6157]">{message || "Loading…"}</p> : status.connected ? (
           <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-xs">
             <dt className="text-[#6b6157]">GSTIN</dt><dd className="font-mono text-[#1a1a1a]">{status.gstin}</dd>
             <dt className="text-[#6b6157]">Portal user</dt><dd className="text-[#1a1a1a]">{status.username}</dd>
@@ -146,7 +152,7 @@ export function ConnectView({ scope }: { scope: GstScopeInput }) {
           </dl>
         ) : <Empty icon={<Plug className="h-7 w-7" />} title="No GST account connected" text="Connect this company's GST portal login to fetch GSTR-2B, 2A and 3B." />}
       </Panel>
-      {!active && (
+      {status && !active && (
         <Panel title="Connect with OTP" sub="The OTP goes to the phone registered on the GST portal. One OTP keeps the connection alive for about a month.">
           <div className="flex flex-wrap items-center gap-2">
             {known && !editing ? (
@@ -213,7 +219,7 @@ export function SettingsView({ scope }: { scope: GstScopeInput }) {
     <div className="grid items-start gap-3 lg:grid-cols-2">
     <Panel title="Matching rules" sub="Applied on the next reconciliation" className="space-y-4">
       {field("Amount tolerance (₹)", "differences up to this still match", settings.tolerance.amount, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, amount: n } }))}
-      {field("Percent tolerance (%)", "0 means exact", settings.tolerance.percent, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, percent: n } }))}
+      {field("Percent tolerance (%)", "0 uses only the rupee tolerance", settings.tolerance.percent, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, percent: n } }))}
       {field("Date window (days)", "invoice date may differ by this much", settings.tolerance.dateWindowDays, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, dateWindowDays: n } }))}
       <label className="flex items-center gap-2 text-xs text-[#3d3530]"><input type="checkbox" className="h-[15px] w-[15px] accent-[#2d2d2d]" checked={settings.fuzzy} onChange={(e) => setSettings({ ...settings, fuzzy: e.target.checked })} /> Link invoices with slightly different numbers</label>
       <label className="flex items-center gap-2 text-xs text-[#3d3530]"><input type="checkbox" className="h-[15px] w-[15px] accent-[#2d2d2d]" checked={settings.includeA2} onChange={(e) => setSettings({ ...settings, includeA2: e.target.checked })} /> Also compare with GSTR-2A</label>

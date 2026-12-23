@@ -16,13 +16,13 @@ const TAX_FIELDS = ['taxable', 'cgst', 'sgst', 'igst', 'cess'];
 const BUCKETS = [
   { id: 'matched', label: 'Matched', tone: 'ok', blurb: 'Books, 2B and 2A agree within tolerance' },
   { id: 'valueDiff', label: 'Value mismatch', tone: 'warn', blurb: 'Present in both, amounts differ' },
-  { id: 'booksOnly', label: 'Missing in 2B', tone: 'bad', blurb: 'Booked and claimed, but the supplier has not reported it — credit not available' },
-  { id: 'portalOnly', label: 'Not in books', tone: 'info', blurb: 'Reported by the supplier but never booked — do not claim' },
+  { id: 'booksOnly', label: 'Missing in 2B', tone: 'bad', blurb: 'Booked in Tally without a matching GSTR-2B entry' },
+  { id: 'portalOnly', label: 'Not in books', tone: 'info', blurb: 'Reported by the supplier without a matching booking in the selected data — do not claim' },
   { id: 'ineligible', label: 'Ineligible ITC', tone: 'bad', blurb: 'Blocked or unavailable credit (Section 17(5), POS, non-filer, IMS rejection)' },
-  { id: 'rule37A', label: 'Rule 37A', tone: 'bad', blurb: 'In GSTR-2A but not 2B — supplier filed GSTR-1 without GSTR-3B' },
+  { id: 'rule37A', label: 'Rule 37A', tone: 'bad', blurb: 'In GSTR-2A but not 2B' },
   { id: 'reopened', label: 'Reopened', tone: 'bad', blurb: 'Was supported by 2B before — the portal entry has since been withdrawn' },
-  { id: 'periodShift', label: 'Period shift', tone: 'warn', blurb: 'Portal reported it in a later period than our books' },
-  { id: 'duplicate', label: 'Duplicate', tone: 'bad', blurb: 'Same supplier invoice booked and claimed more than once' },
+  { id: 'periodShift', label: 'Period shift', tone: 'warn', blurb: 'Tally and GSTR-2B show different periods' },
+  { id: 'duplicate', label: 'Duplicate', tone: 'bad', blurb: 'Same supplier invoice booked more than once' },
 ];
 
 const BUCKET_MAP = BUCKETS.reduce((acc, b) => ((acc[b.id] = b), acc), {});
@@ -204,6 +204,8 @@ function reconcile(input) {
     if (includeA2) fuzzyLink(books, a2, tolerance, opts.fuzzyWindowDays);
   }
 
+  // Context vouchers never enter selected-period totals or fuzzy matching.
+  const laterIndex = groupBy(input.laterBooks || [], i => i.key);
   const booksIndex = groupBy(books, (i) => i.key);
   const b2Index = groupBy(b2, (i) => i.key);
   const a2Index = includeA2 ? groupBy(a2, (i) => i.key) : new Map();
@@ -222,8 +224,12 @@ function reconcile(input) {
     const portal = pickPrimary(b2List);
     const portalA2 = pickPrimary(a2List);
 
-    const claimedEntries = bookList.filter((b) => b.claimed);
-    const duplicateClaim = bookList.length > 1 && claimedEntries.length > 1;
+    const candidates = laterIndex.get(key) || [];
+    const later = !book && b2List.length === 1 && candidates.length === 1 &&
+      portal.invoiceDate && N.isValidGstin(portal.gstin) && N.invoiceNo(portal.invoiceNo) &&
+      candidates[0].period === N.nextBookPeriod(portal.period) &&
+      candidates[0].invoiceDate === portal.invoiceDate ? candidates[0] : null;
+    const duplicateBooking = bookList.length > 1;
 
     let bucket;
     let reason = '';
@@ -232,18 +238,24 @@ function reconcile(input) {
     // Same key reported in several periods = the supplier amended via GSTR-1.
     const multiPortal = new Set(b2List.map((e) => e.period)).size > 1;
 
-    if (duplicateClaim) {
+    if (later) {
+      comparison = compare(later, portal, tolerance);
+      bucket = portal.itcAvailable === 'N' ? 'ineligible' : 'periodShift';
+      reason = `Reported in ${portal.period}, booked in ${later.period}` +
+        (portal.itcAvailable === 'N' ? ' · ITC unavailable in 2B' : '') +
+        (comparison.within ? '' : ' · Check amounts');
+    } else if (duplicateBooking) {
       bucket = 'duplicate';
       reason = `${bookList.length} vouchers booked for one supplier invoice (${bookList.map((v) => v.voucherNumber).join(', ')})`;
       if (portal) comparison = compare(book, portal, tolerance);
     } else if (book && portal) {
       comparison = compare(book, portal, tolerance);
-      if (portal.period && book.period && portal.period !== book.period && !multiPortal) {
-        bucket = 'periodShift';
-        reason = `Booked in ${book.period}, reported by the supplier in ${portal.period}`;
-      } else if (portal.itcAvailable === 'N') {
+      if (portal.itcAvailable === 'N') {
         bucket = 'ineligible';
         reason = portal.reasonLabel || 'Reported as unavailable by the portal';
+      } else if (portal.period && book.period && portal.period !== book.period && !multiPortal) {
+        bucket = 'periodShift';
+        reason = `Booked in ${book.period}, reported by the supplier in ${portal.period}`;
       } else if (comparison.within) {
         bucket = 'matched';
       } else {
@@ -260,7 +272,7 @@ function reconcile(input) {
         reason = 'You rejected this invoice in IMS — the portal excludes it from GSTR-2B by your own action';
       } else if (portalA2) {
         bucket = 'rule37A';
-        reason = 'Present in GSTR-2A but not in GSTR-2B — supplier filed GSTR-1 without GSTR-3B';
+        reason = 'Present in GSTR-2A but not in GSTR-2B';
       } else {
         bucket = 'booksOnly';
         reason = 'Not reported by the supplier in GSTR-2B';
@@ -273,8 +285,8 @@ function reconcile(input) {
       } else {
         bucket = 'portalOnly';
         reason = portal
-          ? 'Reported in GSTR-2B but never booked'
-          : 'Reported in GSTR-2A only (not filed in 3B) and never booked';
+          ? 'Reported in GSTR-2B without a matching booking in the selected data'
+          : 'Reported in GSTR-2A only without a matching booking in the selected data';
       }
     }
 
@@ -285,13 +297,14 @@ function reconcile(input) {
     const reopened = wasSupported && !nowSupported && !!book;
     if (reopened) {
       bucket = 'reopened';
-      reason = 'Previously supported by GSTR-2B — the supplier has since withdrawn or amended the invoice. Reverse the credit.';
+      reason = 'Previously supported by GSTR-2B — check whether it was amended and verify any prior claim.';
     }
 
     const reference = book || portal || portalA2;
-    const claimedTax = round(claimedEntries.reduce((s, v) => s + sumTax(v), 0));
-    const duplicateExtra = duplicateClaim
-      ? round(claimedEntries.slice(1).reduce((s, v) => s + sumTax(v), 0))
+    // Legacy field name. This measures booked tax, never proof of a 3B claim.
+    const claimedTax = round(bookList.reduce((s, v) => s + sumTax(v), 0));
+    const duplicateExtra = duplicateBooking
+      ? round(bookList.slice(1).reduce((s, v) => s + sumTax(v), 0))
       : 0;
 
     const freq = freqMap[reference.gstin] || 'monthly';
@@ -304,7 +317,7 @@ function reconcile(input) {
     const remaining = daysLeft(deadline, asOf);
 
     let availableTax = portal && portal.itcAvailable === 'Y' ? sumTax(portal) : 0;
-    if (duplicateClaim) availableTax = Math.min(availableTax, claimedTax);
+    if (duplicateBooking) availableTax = Math.min(availableTax, claimedTax);
 
     // Blank periods (a return without its own period field) must not count as a second period.
     const portalPeriods = [...new Set([...b2List, ...a2List].map((e) => e.period).filter(Boolean))];
@@ -322,7 +335,7 @@ function reconcile(input) {
       blurb: BUCKET_MAP[bucket].blurb,
       reason,
       books: book,
-      b2: portal,
+      b2: later ? { ...portal, laterBooking: later } : portal,
       a2: portalA2,
       claims: bookList.length,
       comparison,
@@ -340,7 +353,7 @@ function reconcile(input) {
       deadline,
       daysLeft: remaining,
       expired: remaining < 0,
-      itcAvailable: portal ? portal.itcAvailable : (book ? (book.eligibility === 'ineligible' ? 'N' : 'Y') : 'Y'),
+      itcAvailable: portal?.itcAvailable ?? null,
       review: 'open', // open | accepted | rejected — set by the UI
     };
 
@@ -354,7 +367,7 @@ function reconcile(input) {
 
   // ----------------------------------------------------------- summaries
   let claimedTotal = 0;
-  for (const b of books) if (b.claimed) claimedTotal += sumTax(b);
+  for (const b of books) claimedTotal += sumTax(b);
 
   let availableTotal = 0;
   for (const p of b2) if (p.itcAvailable === 'Y') availableTotal += sumTax(p);
@@ -390,7 +403,7 @@ function reconcile(input) {
   const filed = [];
   const claimedByPeriod = new Map();
   for (const b of books) {
-    if (!b.claimed) continue;
+
     claimedByPeriod.set(b.period, round((claimedByPeriod.get(b.period) || 0) + sumTax(b)));
   }
   for (const g of g3b) {
@@ -499,7 +512,7 @@ function csvRows(result) {
     'GSTIN', 'Supplier', 'Invoice No', 'Invoice Date', 'Books Period', 'Portal Period',
     'Doc Type', 'Bucket', 'Reason', 'Books Taxable', 'Portal Taxable',
     'Books CGST', 'Portal CGST', 'Books SGST', 'Portal SGST', 'Books IGST', 'Portal IGST',
-    'ITC Claimed', 'ITC Available', 'At Risk', 'ITC Deadline', 'Days Left',
+    'Booked tax', 'ITC Available', 'At Risk', 'ITC Deadline', 'Days Left',
   ];
   const lines = [header];
   for (const r of result.rows) {

@@ -1,8 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {companyServerConnection,connectorMachineName,deriveTallyIndicator,heartbeatAge} from './tally-status-state.ts';
+import {companyServerConnection,connectorMachineName,deriveTallyIndicator,heartbeatAge,statusSample,freshConnections} from './tally-status-state.ts';
 const connection={id:'client',bridgeConnected:true,tallyReachable:true,companyLoaded:true,lastCompanyName:'Client Company',
   lastHeartbeatAt:'2026-09-04T10:00:00Z',lastTestedAt:'2026-09-04T10:00:00Z'};
+test('a timeout keeps fresh evidence only for the remaining heartbeat lifetime',()=>{
+  const sample=statusSample([connection],null,Date.parse('2026-09-04T10:00:30Z'),100);
+  assert.equal(freshConnections(sample,8000,true).length,1);
+  assert.equal(freshConnections(sample,15001,true).length,0);
+  assert.equal(freshConnections(sample,100,false).length,0);
+  assert.equal(freshConnections(sample,-1,true).length,0);
+});
+test('cache only holds display fields and distinguishes stale, disconnected and active servers',()=>{
+  const sample=statusSample([{...connection,extra:'private'}, {...connection,id:'old',lastTestedAt:null},
+    {id:'down',bridgeConnected:false}],null,Date.parse(connection.lastHeartbeatAt),100);
+  assert.equal('extra' in sample.connections[0],false);
+  assert.deepEqual(freshConnections(sample,1,true).map(c=>c.id),['client','down']);
+  assert.deepEqual(freshConnections(sample,45001,true),[]);
+});
 test('fresh selected company remains connected; route navigation does not affect the state',()=>{
   assert.deepEqual(deriveTallyIndicator([connection],{connectionId:'client'},1000,1000,true),{status:'connected',companyName:'Client Company'});
 });

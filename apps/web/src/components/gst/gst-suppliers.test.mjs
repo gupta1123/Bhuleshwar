@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { supplierDirectory, requiredRuns } from "./gst-suppliers.ts";
+const oct="2026-10", nov="2026-11";
+const row={gstin:"X",key:"X-invoice",period:oct,books:{period:oct},g2a:{period:nov},g2b:{period:nov}};
+const run=(id,periods,items)=>({run:{id,periods,totals:{suppliers:[]}},items});
+const data=run("a",[oct,nov],[row]);
+test("booking and reporting months both include the supplier, with separate sources",()=>{
+  const views=[oct,nov,undefined].map(m=>supplierDirectory([data],m));
+  assert.deepEqual(views.map(d=>[d.rows.length,d.tally,d.portal,d.both]),[[1,1,0,0],[1,0,1,0],[1,1,1,1]]);
+  assert.equal(views[1].rows[0].items[0].books.period,oct);
+  assert.equal(views[2].rows[0].items.length,1);
+});
+test("2A-only suppliers count once and later bookings do not inflate Tally",()=>{
+  const result=supplierDirectory([run("b",[nov],[
+    {...row,books:null,g2b:null},{...row,key:"two",books:null,g2b:{period:nov,laterBooking:{period:"2026-12"}}}
+  ])],nov);
+  assert.deepEqual([result.rows.length,result.portal,result.tally,result.rows[0].items.length],[1,1,0,2]);
+});
+test("newest saved month replaces older runs including when empty",()=>{
+  const newer=run("b",[oct],[]);
+  assert.equal(supplierDirectory([newer,data]).tally,0);
+  assert.equal(supplierDirectory([newer,data]).portal,1);
+  assert.deepEqual(requiredRuns([newer.run,data.run,{id:"old",periods:[nov]}]).map(r=>r.id),["b","a"]);
+});

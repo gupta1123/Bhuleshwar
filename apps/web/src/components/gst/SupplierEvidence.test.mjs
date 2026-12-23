@@ -35,3 +35,13 @@ test("renders voucher lines, referenced payment and settlement caution",()=>{
   assert.match(html,/do not confirm settlement/);
   assert.match(render({},{...sample,voucherLines:null,entries:[]}),/No exact bill reference/);
 });
+
+test("supplier-wide payments are separate from net bill and unverified amounts stay unknown",()=>{
+  const supplierLedger={opening:5,closing:10,variance:0,billNet:60,transactionCount:1,activity:[],
+    transactions:[{date:"2026-05-01",type:"Payment",number:"47",amount:-50,onAccount:-50}]};
+  const html=render({},{...sample,supplierLedger});
+  assert.match(html,/On account/);
+  assert.match(html,/₹50 Dr/);
+  assert.match(html,/₹60 Cr/);
+  assert.match(render({},{...sample,supplierLedger:{...supplierLedger,billNet:null,variance:null}}),/Unverified/);
+});

@@ -1,0 +1,63 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
+const side = (cgst,taxable=0)=>({tax:{cgst,sgst:cgst,igst:0,cess:0,taxable}});
+test("a zero import with GST is unverified and the GST difference remains measurable",()=>{
+  const books=side(625);
+  assert.equal(uncertainBase(books),true);
+  assert.equal(uncertainBase(side(0)),false);
+  assert.equal(uncertainBase(side(625,6946)),false);
+  assert.equal(gstMagnitude({books,g2b:side(625.14,7171)},"gap"),28);
+  assert.equal(gstMagnitude({books},"gap"),-1);
+  assert.equal(gstMagnitude({books:side(2130),g2b:side(2129.4),bucket:"valueDiff"},"priority"),120);
+  assert.equal(gstMagnitude({g2b:{...side(625),laterBooking:books}},"tally"),125000);
+});
+test("open queues separate timing, reverse charge, holds and completed work",()=>{
+  const row={bucket:"portalOnly",g2b:{rcm:true}};
+  assert.equal(reviewQueue(row),"rcm");
+  assert.equal(reviewQueue({...row,bucket:"periodShift"}),"timing");
+  assert.equal(reviewQueue({...row,bucket:"booksOnly"}),"check");
+  for(const [decision,q] of [["hold","hold"],["accept","done"],["reject","done"],["reopen","rcm"]])
+    assert.equal(reviewQueue({...row,decision:{decision}}),q);
+  assert.equal(reviewQueue({bucket:"matched",decision:{decision:"hold"}}),"matched");
+});
+test("include earlier bookings once as context, outside the monthly totals",()=>{
+  const nov={period:"2026-11"};
+  const a={key:"a",g2b:nov},b={key:"b",g2a:nov},c={key:"c",g2b:nov};
+  assert.deepEqual(relatedReports([a,b,c,{key:"d",g2b:{period:"2026-10"}}],[{...c}],["2026-11"]),[a,b]);
+});
+
+
+test("reference hints are mutual, unique and do not rewrite matches",()=>{
+  const meta={gstin:"supplier",flags:[],docType:"inv"};
+  const books={...side(172973,1921920),invoiceDate:"2026-11-22",invoiceNo:"VI26Y-05364"};
+  const g2b={...side(172972.8,1921920),invoiceDate:books.invoiceDate,invoiceNo:"VI26Y-05634"};
+  const a={...meta,books,bucket:"booksOnly"},b={...meta,g2b,bucket:"portalOnly"};
+  const links=possibleReferences([a,b]);
+  assert.equal(links.get(a),b);
+  assert.equal(links.get(b),a);
+  assert.equal(a.g2b,undefined);
+  assert.equal(possibleReferences([a,b,{...b}]).size,0);
+  for(const change of [{gstin:"other"},{docType:"crn"},{g2b:{...g2b,rcm:true}},{g2b:{...g2b,invoiceDate:"other"}}])
+    assert.equal(possibleReferences([a,{...b,...change}]).size,0);
+});
+
+test("held and reviewed invoices leave the needs review list",()=>{
+  const i={bucket:"valueDiff"};
+  for (const decision of ["hold","accept","reject"]) assert.equal(needsReview({...i,decision:{decision}}),false);
+  assert.equal(needsReview({...i,decision:{decision:"reopen"}}),true);
+  assert.equal(needsReview({bucket:"matched"}),false);
+});
+test("a reciprocal swap is discoverable by amount, date and number",()=>{
+  const row={bucket:"valueDiff",docType:"inv",gstin:"seller",flags:[]};
+  const x={...side(447,4968),invoiceDate:"2026-10-17",invoiceNo:"07"};
+  const y={...side(540,6000),invoiceDate:"2026-10-19",invoiceNo:"10"};
+  const a={...row,books:x,g2b:{...y,invoiceNo:"7"}};
+  const b={...row,books:y,g2b:{...x,invoiceNo:"10"}};
+  assert.equal(possibleReferences([a,b]).get(a),b);
+  assert.equal(possibleReferences([a,b,{...b}]).size,0);
+  assert.deepEqual(issueTypes(a,true),["Check invoice no.","Date mismatch","Amount mismatch"]);
+  assert.equal(invoiceValue(a),586200);
+  assert.equal(gstMagnitude(a,"gap"),18600);
+  assert.equal(invoiceValue({...a,books:side(447)}),-1);
+});

@@ -2,10 +2,11 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
+import { useAccess } from '@/components/access/AccessProvider';
 import { apiFetch } from '@/lib/api-client';
 import { readPreferredTallyConnectionId } from '@/lib/tally-company-selection';
 import { companyServerConnection, connectorMachineName, deriveTallyIndicator, heartbeatAge, INITIAL_TALLY_INDICATOR,
-  type ConnectionObservation, type IndicatorScope } from '@/lib/tally-status-state';
+  freshConnections, statusSample, STATUS_TTL, type StatusSample, type ConnectionObservation, type IndicatorScope } from '@/lib/tally-status-state';
 
 const Context = createContext(INITIAL_TALLY_INDICATOR);
 export const useTallyIndicator = () => useContext(Context);
@@ -18,101 +19,156 @@ function selectedScope(): IndicatorScope {
   } catch { return { connectionId }; }
 }
 
-const CACHE_KEY = 'bhuleshwar.tallyIndicator.v2';
-function readCachedIndicator(): typeof INITIAL_TALLY_INDICATOR | null {
-  try {
-    const raw = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
-    if (raw && Date.now() - raw.at < 120000 && raw.value?.status &&
-      raw.value.status !== 'checking' && raw.value.status !== 'unavailable') return raw.value;
-  } catch {}
-  return null;
-}
+const Connections = createContext<ConnectionObservation[] | null>(null);
+export const useTallyConnections = () => useContext(Connections);
 
 export function TallyStatusProvider({children}: {children: React.ReactNode}) {
   const [value, setValue] = useState(INITIAL_TALLY_INDICATOR);
-  const pathname = usePathname();
-  const publicPage = /^\/(?:auth|login|signin|signup)(?:\/|$)/.test(pathname);
-  // Show the last known status instantly while the first server check runs.
+  const [rows, setRows] = useState<ConnectionObservation[] | null>(null);
+  const {snapshot, enforcementRequired, loading} = useAccess();
+  const identity = snapshot ? JSON.stringify([snapshot.organizationId, snapshot.member.user_id, snapshot.revision]) : null;
+  const publicPage = /^\/(?:auth|login|signin|signup)(?:\/|$)/.test(usePathname());
+  const blocked = publicPage || loading || (enforcementRequired && !identity);
+
+
   useEffect(() => {
-    if (publicPage) return;
-    const cached = readCachedIndicator();
-    if (cached) setValue(previous => previous.status === 'checking' ? cached : previous);
-  }, [publicPage]);
-  useEffect(() => {
-    try {
-      if (value.status !== 'checking' && value.status !== 'unavailable')
-        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), value }));
-    } catch {}
-  }, [value]);
-  useEffect(() => {
-    if (publicPage) { setValue(INITIAL_TALLY_INDICATOR); return; }
-    let alive = true, generation = 0, pending = false, received = 0, lastRefresh = -Infinity, invalidatedAt = -Infinity, observedAt = -Infinity;
-    let serverInstallationId: string | null = null;
-    let connections: ConnectionObservation[] | null = null;
-    let scope = selectedScope(), scopeKey = JSON.stringify(scope), serverDate = NaN;
-    const update = () => {
-      if (!alive) return;
-      const next = selectedScope(), nextKey = JSON.stringify(next);
-      if (scopeKey !== nextKey) {
-        scope = next; scopeKey = nextKey; generation++; connections = null; lastRefresh = -Infinity; invalidatedAt = performance.now();
-        setValue(INITIAL_TALLY_INDICATOR);
+    const key = 'bhuleshwar.tallyStatus.v3';
+    const clearCache = () => { try { sessionStorage.removeItem(key); } catch {} };
+    setRows(null);
+    setValue(INITIAL_TALLY_INDICATOR);
+    if (publicPage) clearCache();
+    if (blocked) return;
+
+    let active = true, generation = 0, pending = false;
+    let sample: StatusSample | null = null;
+    let received = 0, nextCheck = 0, latestStart = -Infinity;
+    let scope = selectedScope();
+    let controller: AbortController | undefined;
+
+    function display() {
+      if (!active) return;
+      if (!sample) {
+        if (!navigator.onLine) {
+          setRows([]);
+          setValue({status:'unavailable', companyName:null});
+        }
+        return;
       }
-      if (!navigator.onLine) { setValue({status:'unavailable',companyName:null}); return; }
-      if (connections) {
-        const connection = serverInstallationId ? companyServerConnection(connections, serverInstallationId) : scope.connectionId ? connections.find(c => c.id === scope.connectionId)
-          : connections.length === 1 ? connections[0] : undefined;
-        const age = performance.now() - received;
-        const nextValue = deriveTallyIndicator(serverInstallationId ? (connection ? [connection] : []) : connections, serverInstallationId ? {connectionId: connection?.id ?? null} : scope, age, heartbeatAge(connection, serverDate) + age, true);
-        nextValue.machineName = serverInstallationId ? connectorMachineName(serverInstallationId) : undefined;
-        setValue(previous => previous.machineName === nextValue.machineName && previous.status === nextValue.status && previous.companyName === nextValue.companyName ? previous : nextValue);
+      const {connections, serverInstallationId: pin, serverDate} = sample;
+      const age = Math.max(performance.now() - received, Date.now() - sample.receivedAt);
+      const current = freshConnections(sample, age, navigator.onLine);
+      setRows(prev => prev && current.length === prev.length && current.every((r,i) => r === prev[i]) ? prev : current);
+      const connection = pin ? companyServerConnection(connections, pin) :
+        scope.connectionId ? connections.find(c => c.id === scope.connectionId) :
+        connections.length === 1 ? connections[0] : undefined;
+      const indicator = deriveTallyIndicator(pin ? (connection ? [connection] : []) : connections,
+        pin ? {connectionId:connection?.id ?? null} : scope, age, heartbeatAge(connection, serverDate) + age, navigator.onLine);
+      indicator.machineName = pin ? connectorMachineName(pin) : undefined;
+      setValue(prev => prev.status === indicator.status && prev.companyName === indicator.companyName &&
+        prev.machineName === indicator.machineName ? prev : indicator);
+    }
+
+    function accept(connections: ConnectionObservation[], pin: string | null, date: string, started: number) {
+      if (!active || started <= latestStart || !Number.isFinite(started)) return;
+      const serverDate = Date.parse(date);
+      if (!Array.isArray(connections) || !Number.isFinite(serverDate)) return;
+      latestStart = started;
+      received = performance.now();
+      nextCheck = received + 15000;
+      sample = statusSample(connections, pin, serverDate, Date.now());
+      if (identity) {
+        try { sessionStorage.setItem(key, JSON.stringify({identity, sample})); } catch {}
       }
-    };
-    const refresh = async (force = false) => {
-      update();
-      if (!alive || pending || !navigator.onLine || document.visibilityState !== 'visible' ||
-        (!force && performance.now() - lastRefresh < 15000)) return;
-      pending = true; lastRefresh = performance.now(); const requestGeneration = generation, requestStarted = lastRefresh;
+      display();
+    }
+
+    async function refresh() {
+      if (!active || pending || !navigator.onLine || document.visibilityState !== 'visible' || performance.now() < nextCheck) return;
+      const version = generation, started = performance.now();
+      pending = true;
+      controller = new AbortController();
       try {
-        const response = await apiFetch('/api/tally/connections', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+        const response = await apiFetch('/api/tally/connections', {cache:'no-store',
+          signal:AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
+        if (!active || version !== generation || started <= latestStart) return;
+        if (response.status === 401 || response.status === 403) {
+          sample = null;
+          clearCache();
+        }
         if (!response.ok) throw new Error('Status unavailable');
         const payload = await response.json();
-        update();
-        if (!alive || requestGeneration !== generation) return;
-        if (requestStarted < observedAt) return;
-        serverInstallationId = payload.serverInstallationId ?? null; connections = payload.connections || []; received = performance.now();
-        serverDate = Date.parse(payload.observedAt || response.headers.get('date') || '');
-        update();
+        if (version === generation) accept(payload.connections, payload.serverInstallationId ?? null,
+          payload.observedAt || response.headers.get('date'), started);
       } catch {
-        if (alive && requestGeneration === generation) { connections = null; setValue({status:'unavailable',companyName:null}); }
-      } finally { pending = false; }
-    };
-    const invalidated = () => { generation++; invalidatedAt = performance.now(); connections = null; lastRefresh = -Infinity; setValue({status:'unavailable',companyName:null}); void refresh(true); };
-    const observed = (event: Event) => {
+        if (!active || version !== generation || started <= latestStart) return;
+        nextCheck = performance.now() + 4000;
+        // One timeout does not override an observation still inside its original validity window.
+        if (sample) display();
+        else { setRows([]); setValue({status:'unavailable',companyName:null}); }
+      } finally {
+        if (version === generation) pending = false;
+      }
+    }
+
+    function invalidate() {
+      generation++;
+      controller?.abort();
+      pending = false;
+      latestStart = performance.now();
+      nextCheck = 0;
+      sample = null;
+      clearCache();
+      setRows(null);
+      setValue(INITIAL_TALLY_INDICATOR);
+      // The access provider may be switching users. The next tick runs after that transition.
+    }
+    function observed(event: Event) {
       const detail = (event as CustomEvent).detail;
-      update();
-      if (!alive || !Array.isArray(detail?.connections) || !Number.isFinite(detail.started) ||
-        detail.started < invalidatedAt || detail.started < observedAt) return;
-      observedAt = detail.started; serverInstallationId = detail.serverInstallationId ?? null; connections = detail.connections; received = performance.now(); lastRefresh = received;
-      serverDate = Date.parse(detail.serverDate || ''); update();
-    };
-    const storageChanged = (event: StorageEvent) => {
-      if (!event.key || /tally|selectedCompany|auth-token|organization/i.test(event.key)) invalidated();
-    };
-    const focused = () => { update(); void refresh(); };
-    const timer = window.setInterval(focused, 1000);
-    window.addEventListener('focus', focused); window.addEventListener('online', focused);
-    window.addEventListener('offline', update); window.addEventListener('storage', storageChanged);
-    window.addEventListener('kalika:tally-status-invalidated', invalidated);
+      if (detail) accept(detail.connections, detail.serverInstallationId ?? null, detail.serverDate, detail.started);
+    }
+    function tick() {
+      scope = selectedScope();
+      display();
+      void refresh();
+    }
+    function resume() { nextCheck = 0; tick(); }
+    function storageChanged(event: StorageEvent) {
+      if (!event.key || /auth-token|organization/i.test(event.key)) invalidate();
+      else if (/tally|selectedCompany/i.test(event.key)) tick();
+    }
+
+    if (identity) {
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(key) || 'null');
+        const age = Date.now() - cached?.sample?.receivedAt;
+        if (cached?.identity === identity && age >= 0 && age <= STATUS_TTL && Array.isArray(cached.sample.connections)) {
+          sample = cached.sample;
+          received = performance.now() - age;
+          display();
+        }
+      } catch { clearCache(); }
+    }
+    const timer = window.setInterval(tick, 1000);
+    window.addEventListener('focus', tick);
+    window.addEventListener('online', resume);
+    window.addEventListener('offline', display);
+    window.addEventListener('storage', storageChanged);
+    window.addEventListener('kalika:tally-status-invalidated', invalidate);
     window.addEventListener('kalika:tally-status-observed', observed);
-    document.addEventListener('visibilitychange', focused);
-    void refresh(true);
-    return () => { alive = false; generation++; clearInterval(timer);
-      window.removeEventListener('focus', focused); window.removeEventListener('online', focused);
-      window.removeEventListener('offline', update); window.removeEventListener('storage', storageChanged);
-      window.removeEventListener('kalika:tally-status-invalidated', invalidated);
+    document.addEventListener('visibilitychange', tick);
+    queueMicrotask(() => { if (active) tick(); });
+    return () => {
+      active = false;
+      controller?.abort();
+      clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('offline', display);
+      window.removeEventListener('storage', storageChanged);
+      window.removeEventListener('kalika:tally-status-invalidated', invalidate);
       window.removeEventListener('kalika:tally-status-observed', observed);
-      document.removeEventListener('visibilitychange', focused);
+      document.removeEventListener('visibilitychange', tick);
     };
-  }, [publicPage]);
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  }, [blocked, publicPage, identity]);
+  return <Context.Provider value={value}><Connections.Provider value={rows}>{children}</Connections.Provider></Context.Provider>;
 }

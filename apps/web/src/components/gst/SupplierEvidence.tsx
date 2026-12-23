@@ -5,7 +5,57 @@ import { apiFetch } from "@/lib/api-client";
 import { fmtDate, inr, isGstDemo, type GstItem, type GstScopeInput } from "@/lib/gst-client";
 import { btn } from "./gst-ui";
 
+type Activity = {advance:number;onAccount:number;unallocated:number};
+type Ledger = {
+  opening:number|null;closing:number|null;variance:number|null;billNet:number|null;
+  incomplete:boolean;transactionCount:number;
+  transactions:(Activity & {date:string;type:string;number:string;amount:number})[];
+  activity:(Activity & {month:string;type:string;count:number;debit:number;credit:number})[];
+};
+const balance = (v:number|null) => v==null ? "Unavailable" : inr(Math.abs(v))+(v<0?" Dr":v>0?" Cr":"");
+
+function LedgerDetails({data}:{data:Ledger}) {
+  const {opening,closing,variance,billNet,activity,transactions,transactionCount}=data;
+  const adjustments=transactions.filter(t=>t.advance || t.onAccount || t.unallocated);
+  const partial=transactionCount>transactions.length;
+  return <div className="mt-3 space-y-2 border-t border-stone-200 pt-3 tabular-nums">
+    <div className="flex flex-wrap justify-between gap-1 font-semibold"><span>Net against this bill</span><span>{billNet==null?"Unverified":balance(billNet)}</span></div>
+    <details>
+      <summary className="cursor-pointer font-medium">Supplier account · {transactionCount} vouchers</summary>
+      <div className="mt-2 flex flex-wrap justify-between gap-2">
+        <span>Opening {balance(opening)}</span><span>Closing {balance(closing)}</span>
+      </div>
+      <p className={variance===0?"text-emerald-800":"text-amber-900"}>{variance===0?"Ledger movements agree with the closing balance.":variance==null?"Balance check incomplete.":"Unexplained difference · "+balance(variance)}</p>
+      <p className="my-2 text-xs">Supplier totals include other bills. Advances and on-account payments need a bill allocation before they can settle this invoice.</p>
+      {data.incomplete && <p>Some entries lack a date or amount. Totals may be partial.</p>}
+      <div className="max-h-56 overflow-auto">
+        <table className="w-full text-right text-xs"><thead className="sticky top-0 bg-white"><tr><th className="text-left">Month · Type</th><th>Debit</th><th>Credit</th></tr></thead>
+        <tbody>{activity.map((a,i)=><tr key={i} className="border-t border-stone-100">
+          <td className="py-1 text-left">{a.month} · {a.type} ({a.count})</td><td>{inr(a.debit)}</td><td>{inr(a.credit)}</td>
+        </tr>)}</tbody></table>
+      </div>
+      {partial && <p>Showing {transactions.length} of {transactionCount} vouchers. Monthly totals include all returned movements.</p>}
+      <details className="mt-2">
+        <summary className="cursor-pointer">Voucher history</summary>
+        <div className="max-h-56 overflow-auto">{transactions.map((t,i)=><div key={i} className="flex flex-wrap justify-between gap-1 border-t py-1">
+          <span>{fmtDate(t.date)} · {t.type} {t.number}</span><span>{balance(t.amount)}</span>
+        </div>)}</div>
+      </details>
+    </details>
+    {adjustments.length>0 && <details>
+      <summary className="cursor-pointer text-amber-900">Advances and unallocated amounts ({adjustments.length}{partial?"+":""})</summary>
+      <div className="max-h-52 overflow-auto">{adjustments.map((t,i)=><div key={i} className="border-t py-1">
+        <span>{fmtDate(t.date)} · {t.type} {t.number}</span>
+        {!!t.advance && <p>Advance · {balance(t.advance)}</p>}
+        {!!t.onAccount && <p>On account · {balance(t.onAccount)}</p>}
+        {!!t.unallocated && <p>Without bill allocation · {balance(t.unallocated)}</p>}
+      </div>)}</div>
+    </details>}
+  </div>;
+}
+
 type Evidence = {
+  supplierLedger?:Ledger;
   ledger:string; invoice:string; invoiceDate:string; companyName:string; dateFrom:string; dateTo:string; otherAdvances:number;
   voucherLines:{ledger:string;amount:number|null}[]|null;
   entries:{date:string; type:string; number:string; kind:string; amount:number|null}[];
@@ -76,7 +126,8 @@ export function SupplierEvidence({item,scope,preview,runId}:{runId:string;item:G
         <span>{e.amount==null?"—":inr(e.amount)}</span>
       </div>)}
       {!result.entries.length && <p>No exact bill reference found.</p>}
-      {!!result.otherAdvances && <p>Other advance entries · {result.otherAdvances} (not linked)</p>}
+      {result.supplierLedger && <LedgerDetails data={result.supplierLedger}/> }
+      {!result.supplierLedger && !!result.otherAdvances && <p>Other advance entries · {result.otherAdvances} (not linked)</p>}
       <p>Reference matches alone do not confirm settlement.</p>
     </div>}
   </section>;

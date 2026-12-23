@@ -1,19 +1,21 @@
 "use client";
 
+import { supplierDirectory, requiredRuns, type SupplierSource } from "./gst-suppliers";
 import { documentBreakdown } from "./gst-figures";
 
-import { useCallback, useEffect, useState } from "react";
-import { Plug, Users } from "lucide-react";
-import { ago, gstCall, inr, type GstRun, type GstScopeInput } from "@/lib/gst-client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Plug } from "lucide-react";
+import { ago, gstCall, inr, periodLabel, type GstRun, type GstScopeInput } from "@/lib/gst-client";
 import { isDecided, riskOf, SupplierPanel } from "./GstViews";
 import { ACTIONS_ENABLED, Alert, btn, btnPrimary, Empty, inputCls, Panel, Pill, td, th } from "./gst-ui";
 
 // The engine marks a supplier "non-filer" when even one invoice is unreported, which is wrong for a
 // supplier with most invoices matched. Show what the numbers actually say instead.
-function matchStatus(invoices: number, open: number, kind: "normal" | "notInTally" | "noGst" = "normal"): { label: string; tone: "ok" | "warn" | "bad" | "info" | "stone" } {
+function matchStatus(invoices: number, open: number, kind: "normal" | "shift" | "notInTally" | "noGst" = "normal"): { label: string; tone: "ok" | "warn" | "bad" | "info" | "stone" } {
+  if (kind === "shift") return {label:"Booked in another month",tone:"info"};
   if (open === 0) return { label: "No open differences", tone: "ok" };
   // Nothing to match against: every invoice is missing from Tally, or the Tally vouchers carry no GST.
-  if (kind === "notInTally") return { label: "Not in Tally", tone: "info" };
+  if (kind === "notInTally") return { label: "Portal only", tone: "info" };
   if (kind === "noGst") return { label: "No GST in Tally", tone: "stone" };
   if (open >= invoices) return { label: "All need review", tone: "bad" };
   return { label: `${open} of ${invoices} need review`, tone: "warn" };
@@ -21,36 +23,71 @@ function matchStatus(invoices: number, open: number, kind: "normal" | "notInTall
 
 type Supplier = { gstin: string; legalName: string | null; tradeName: string | null; status: string; taxpayerType: string; verifiedAt: string; warning: string | null };
 
-export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstScopeInput }) {
+export function SuppliersView({ active, latest, history, period, scope, onCount }: {
+  onCount: (count:number|null)=>void;
+  active: GstRun | null; latest: GstRun; history: {id:string;periods:string[]}[]; period:string; scope:GstScopeInput;
+}) {
+  const [all,setAll] = useState(false);
+  const [source,setSource] = useState<"all" | SupplierSource>("all");
+  const [query,setQuery] = useState("");
+  const [extras,setExtras] = useState<GstRun[]>([]);
+  const [failed,setFailed] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, Supplier>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [openGstin, setOpenGstin] = useState<string | null>(null);
-  // Biggest money at risk first, then the biggest suppliers.
-  // GST to check is summed from the invoices, so amount differences count too (the engine's own total leaves them out).
-  const riskBy = new Map<string, number>();
-  for (const i of run?.items ?? []) if(!isDecided(i)) riskBy.set(i.gstin, (riskBy.get(i.gstin) ?? 0) + riskOf(i));
-  const suppliers = (run?.run.totals.suppliers ?? []).map((s) => {
-    const mine = (run?.items ?? []).filter(i=>i.gstin===s.gstin);
-    return {...s, claimed:documentBreakdown(mine,"books").total/100, atRisk:riskBy.get(s.gstin) ?? 0,
-      exceptions:mine.filter(i=>i.bucket!=="matched" && !isDecided(i)).length};
-  })
-    .sort((a, b) => b.atRisk - a.atRisk || b.claimed - a.claimed);
-  const gstins = suppliers.map((s) => s.gstin).join(",");
-  const kindOf = (gstin: string): "normal" | "notInTally" | "noGst" => {
-    const mine = (run?.items ?? []).filter((i) => i.gstin === gstin);
-    if (mine.length && mine.every((i) => !i.books)) return "notInTally";
-    const tax = (i: (typeof mine)[number]) => (i.books ? i.books.tax.cgst + i.books.tax.sgst + i.books.tax.igst + i.books.tax.cess : 0);
-    if (mine.length && mine.every((i) => i.books && tax(i) < 1)) return "noGst";
-    return "normal";
-  };
-
+  const targets = useMemo(() => requiredRuns([{id:latest.run.id,periods:latest.run.periods},...history]),[latest,history]);
+  const saved = useMemo(() => {
+    const known = [latest, ...(active ? [active] : []), ...extras];
+    return targets.flatMap(target => known.find(r => r.run.id === target.id) ?? []);
+  },[targets,latest,active,extras]);
+  const waiting = all && saved.length < targets.length;
   useEffect(() => {
+    if (!waiting || failed) return;
+    let stopped = false;
+    const missing = targets.find(t => !saved.some(r => r.run.id === t.id))!;
+    gstCall<{result:GstRun|null}>("GET","/api/gst/reconcile",scope,{runId:missing.id})
+      .then(({result})=>{
+        if (stopped) return;
+        if (!result || result.run.id !== missing.id || result.run.gstin !== latest.run.gstin) throw new Error();
+        setExtras(prev=>[...prev,result]);
+      }).catch(()=>{if(!stopped)setFailed(true);});
+    return ()=>{stopped=true;};
+  },[waiting,failed,saved,targets,scope,latest]);
+  const directory = useMemo(() => all ? supplierDirectory(saved) : supplierDirectory(active ? [active] : [],period),
+    [all,saved,active,period]);
+  useEffect(()=>{
+    onCount(waiting ? 0 : directory.rows.length);
+    return ()=>onCount(null);
+  },[onCount,waiting,directory.rows.length]);
+  const ranked = useMemo(()=>directory.rows.map(row=>{
+    const open = row.items.filter(i => i.bucket !== "matched" && !isDecided(i));
+    const claimed = documentBreakdown(row.books,"books").total / 100;
+    const kind = !row.books.length ? row.items.some(i=>i.books || i.g2b?.laterBooking) ? "shift" : "notInTally"
+      : row.books.every(i=>!i.books?.tax.total) ? "noGst" : "normal";
+    return {...row, claimed, invoices:row.items.length, exceptions:open.length,
+      badge:matchStatus(row.items.length,open.length,kind),
+      atRisk:open.reduce((sum,i)=>sum+riskOf(i),0)};
+  }).sort((a,b)=>b.atRisk-a.atRisk || b.claimed-a.claimed || a.gstin.localeCompare(b.gstin)),[directory]);
+  const suppliers = ranked.filter(row => {
+    if (source === "both" && (!row.books.length || !row.portal.length)) return false;
+    if ((source === "books" || source === "portal") && !row[source].length) return false;
+    return [row.gstin,row.name,profiles[row.gstin]?.legalName,profiles[row.gstin]?.tradeName].join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  });
+  const gstins = waiting ? "" : ranked.map(s=>s.gstin).join(",");
+  useEffect(()=>{
     if (!gstins) return;
-    gstCall<{ suppliers: Supplier[] }>("GET", "/api/gst/suppliers", scope, { gstins })
-      .then((r) => setProfiles(Object.fromEntries(r.suppliers.map((s) => [s.gstin, s]))))
-      .catch(() => undefined);
-  }, [gstins, scope]);
+    let stopped = false;
+    const ids=gstins.split(",");
+    async function load() {
+      for(let i=0;i<ids.length && !stopped;i+=100){
+        const {suppliers}=await gstCall<{suppliers:Supplier[]}>("GET","/api/gst/suppliers",scope,{gstins:ids.slice(i,i+100).join(",")});
+        if(!stopped)setProfiles(prev=>({...prev,...Object.fromEntries(suppliers.map(s=>[s.gstin,s]))}));
+      }
+    }
+    void load().catch(()=>undefined);
+    return ()=>{stopped=true;};
+  },[gstins,scope]);
 
   async function check(gstin: string, refresh: boolean) {
     setBusy(gstin); setError("");
@@ -63,16 +100,41 @@ export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstSc
   // Status checks are hidden while actions are off; a column of "Not checked" only adds noise.
   const showStatus = ACTIONS_ENABLED || Object.keys(profiles).length > 0;
   const rupees = (n: number) => inr(Math.round(n));
-  if (!run) return <Empty icon={<Users className="h-7 w-7" />} title="No suppliers yet" text="Suppliers appear here after the first reconciliation." />;
+  const filters = [["all","Unique GSTINs",ranked.length],["books","Tally",directory.tally],["portal","GST portal",directory.portal],["both","In both",directory.both]] as const;
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-[#ded8d0] bg-white p-1" role="group" aria-label="Supplier period">
+          {[false,true].map(value=><button key={String(value)} aria-pressed={all===value}
+            onClick={()=>{setAll(value);setOpenGstin(null);setSource("all");}}
+            className={`rounded-md px-3 py-1.5 text-[13px] font-medium ${all===value?"bg-[#302a25] text-white":"text-stone-600 hover:bg-stone-100"}`}>
+            {value?"All suppliers":"This month"}</button>)}
+        </div>
+        <input type="search" className={inputCls+" w-full sm:max-w-[300px]"} value={query}
+          onChange={e=>setQuery(e.target.value)} aria-label="Search suppliers" placeholder="Search supplier or GSTIN" />
+      </div>
+      {waiting ? failed ? <Alert tone="bad">Couldn’t load every saved month. <button className="underline" onClick={()=>setFailed(false)}>Retry</button></Alert>
+        : <p role="status" className="text-sm text-stone-600">Loading saved reconciliations…</p> : <>
+      <div className="overflow-hidden rounded-xl border border-[#ded8d0] bg-white">
+        <div className="grid grid-cols-2 sm:grid-cols-4" role="group" aria-label="Supplier source">
+          {filters.map(([key,label,count])=><button key={key} aria-pressed={source===key} onClick={()=>setSource(key)}
+            className={`border-b-2 px-4 py-3 text-left transition-colors ${source===key?"border-[#167451] bg-[#eff8f3] text-[#135c42]":"border-transparent hover:bg-stone-50"}`}>
+            <span className="block text-xs font-medium">{label}</span><span className="mt-1 block text-xl font-semibold tabular-nums">{count}</span>
+          </button>)}
+        </div>
+        <p className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">
+          {all ? <span title={directory.periods.map(periodLabel).join(", ")}>{directory.periods.length} reconciled {directory.periods.length===1?"month":"months"}</span> : periodLabel(period)}
+          {" · "}GST portal includes GSTR-2A and 2B. Each GSTIN counts once per list.
+        </p>
+      </div>
+      {!suppliers.length ? <p className="rounded-xl border bg-white p-5 text-sm text-stone-600">{query ? "No suppliers match your search." : "No suppliers in this selection."}</p> : <>
       {ACTIONS_ENABLED && <p className="text-[11.5px] text-[#6b6157]">A status check uses one GST call and is saved for 60 days. It runs only when you press Check.</p>}
       {error && <Alert tone="bad">{error}</Alert>}
       <section className="overflow-hidden rounded-xl border border-[#ded8d0] bg-white">
         <div className="overflow-x-auto">
         <table className="w-full min-w-[820px] border-collapse text-left">
           <thead>
-            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Invoices</th><th className={`${th} text-right`}>Need action</th><th className={`${th} text-right`}>Tally GST after notes</th><th className={`${th} text-right`}>GST to check</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
+            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Records</th><th className={`${th} text-right`}>Need action</th><th className={`${th} text-right`}>Tally GST after notes</th><th className={`${th} text-right`}>GST to check</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
           </thead>
           <tbody>
             {suppliers.map((s) => {
@@ -80,10 +142,10 @@ export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstSc
               return (
                 <tr key={s.gstin} onClick={() => setOpenGstin(s.gstin)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") setOpenGstin(s.gstin); }}
                   className="h-[52px] cursor-pointer border-b border-[#ece6dc] hover:bg-[rgba(237,230,217,0.42)] focus:bg-[rgba(237,230,217,0.42)] focus:outline-none">
-                  <td className={td}><span className="block min-w-[220px] max-w-[40ch] whitespace-normal break-words leading-snug text-[12.5px] font-medium text-[#1a1a1a]">{(s.name && s.name.toUpperCase() !== s.gstin.toUpperCase() ? s.name : "") || profile?.legalName || <span className="italic text-[#6b6157]">Name not in Tally</span>}</span><span className="font-mono text-[11.5px] text-[#6b6157]">{s.gstin}</span></td>
-                  <td className={`${td} text-right tabular-nums`}>{s.invoices}</td><td className={`${td} text-right tabular-nums`}>{s.exceptions}</td><td className={`${td} text-right tabular-nums`}>{rupees(s.claimed)}</td>
+                  <td className={td}><span className="block min-w-[220px] max-w-[40ch] whitespace-normal break-words leading-snug text-[12.5px] font-medium text-[#1a1a1a]">{(s.name && s.name.toUpperCase() !== s.gstin.toUpperCase() ? s.name : "") || profile?.legalName || <span className="italic text-[#6b6157]">Name unavailable</span>}</span><span className="font-mono text-[11.5px] text-[#6b6157]">{s.gstin}</span></td>
+                  <td className={`${td} text-right tabular-nums`}>{s.invoices}</td><td className={`${td} text-right tabular-nums`}>{s.exceptions}</td><td className={`${td} text-right tabular-nums`}>{s.books.length ? rupees(s.claimed) : "—"}</td>
                   <td className={`${td} text-right font-semibold tabular-nums ${s.atRisk ? "text-[#991b1b]" : "text-[#b5a99a]"}`}>{s.atRisk >= 1 ? rupees(s.atRisk) : "—"}</td>
-                  <td className={td}>{(() => { const m = matchStatus(s.invoices, s.exceptions, kindOf(s.gstin)); return <Pill tone={m.tone}>{m.label}</Pill>; })()}</td>
+                  <td className={td}><Pill tone={s.badge.tone}>{s.badge.label}</Pill></td>
                   {showStatus && <td className={td} onClick={(e) => e.stopPropagation()}>
                     {profile ? (
                       <div>
@@ -108,9 +170,11 @@ export function SuppliersView({ run, scope }: { run: GstRun | null; scope: GstSc
         const at = suppliers.findIndex((x) => x.gstin === openGstin);
         if (at < 0) return null;
         const cur = suppliers[at];
-        return <SupplierPanel run={run} gstin={cur.gstin} badge={matchStatus(cur.invoices, cur.exceptions, kindOf(cur.gstin))} onClose={() => setOpenGstin(null)}
+        return <SupplierPanel run={{...latest,items:cur.items,run:{...latest.run,periods:directory.periods}}} gstin={cur.gstin} badge={cur.badge} onClose={() => setOpenGstin(null)}
           onStep={{ pos: at + 1, total: suppliers.length, go: (d) => setOpenGstin(suppliers[at + d]?.gstin ?? openGstin) }} />;
       })()}
+      </>}
+      </>}
     </div>
   );
 }

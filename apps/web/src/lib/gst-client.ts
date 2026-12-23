@@ -1,70 +1,41 @@
 "use client";
 
 import { apiFetch } from "@/lib/api-client";
-import { readPreferredTallyConnectionId } from "@/lib/tally-company-selection";
+import { chooseCompany, scopeKey, type CompanyStatus } from "./gst-company";
 import { DEMO_SCOPE, demoGstCall, isGstDemo } from "@/lib/gst-demo";
 
 export { isGstDemo };
 
 export type GstScopeInput = { companyId?: string; connectionId: string; companyName: string; companyGuid?: string; financialYear?: string };
 
-export function readGstScope(): GstScopeInput | null {
-  const connectionId = readPreferredTallyConnectionId();
-  if (!connectionId || typeof window === "undefined") return null;
-  try {
-    const company = JSON.parse(window.localStorage.getItem("kalika.bankStatements.selectedCompany.v1") || "null");
-    if (company?.connectionId !== connectionId || !company?.companyName) return null;
-    return {
-      connectionId,
-      companyName: String(company.companyName),
-      companyGuid: typeof company.companyGuid === "string" ? company.companyGuid : undefined,
-    };
-  } catch {
-    return null;
-  }
+const preference = "bhuleshwar.gst.company.v1";
+
+export function rememberCompany(scope: GstScopeInput) {
+  if (scope.connectionId === "local-snapshot" || isGstDemo()) return;
+  try { localStorage.setItem(preference, scopeKey(scope)); } catch { /* Storage may be disabled. */ }
 }
 
-type ConnectionSummary = { id?: string; lastCompanyName?: string | null; bridgeConnected?: boolean; companyLoaded?: boolean };
-
-// The saved company choice can point at a connector that was since replaced.
-// Fall back to the company the live connector has loaded in Tally.
-export async function resolveGstScope(onChoices?: (choices: GstScopeInput[]) => void, current?: GstScopeInput): Promise<GstScopeInput | null> {
-  if (process.env.NODE_ENV === "development" && typeof window !== "undefined" &&
-      window.location.origin === "http://127.0.0.1:3026" && new URLSearchParams(window.location.search).has("snapshot")) {
-    return { connectionId: "local-snapshot", companyName: "BSAPL - F.Y. 2025-2027" };
+export async function loadGstCompanies(signal: AbortSignal) {
+  const preview = process.env.NODE_ENV === "development" && window.location.origin === "http://127.0.0.1:3026" &&
+    new URLSearchParams(window.location.search).has("snapshot");
+  if (preview || isGstDemo()) {
+    const selected: GstScopeInput = preview ? { connectionId: "local-snapshot", companyName: "BSAPL - F.Y. 2025-2027" } : DEMO_SCOPE;
+    return { choices: [selected], preview: true };
   }
-  if (isGstDemo()) return DEMO_SCOPE;
-  const saved = readGstScope();
+  const response = await apiFetch("/api/tally/connections?purpose=gst", {cache:"no-store", signal});
+  if (!response.ok) throw new Error("Company list unavailable");
+  const payload = await response.json() as { connections?: CompanyStatus[]; scopes?: GstScopeInput[] };
+  const choices = payload.scopes ?? (payload.connections ?? []).flatMap(c =>
+    c.id && c.lastCompanyName ? [{ connectionId: c.id, companyName: c.lastCompanyName }] : []);
+  return { choices, preview: false };
+}
 
-  try {
-    const response = await apiFetch("/api/tally/connections?purpose=gst", { cache: "no-store" });
-    if (!response.ok) return null;
-    const payload = await response.json() as { connections?: ConnectionSummary[]; scopes?: GstScopeInput[] };
-    if (current?.companyId && payload.scopes) {
-      const sameCompany=payload.scopes.filter(s=>s.companyId===current.companyId);
-      const sameYear=sameCompany.find(s=>s.companyGuid===current.companyGuid && s.financialYear===current.financialYear);
-      if (sameYear) return sameYear;
-      if (sameCompany.length===1 && (!current.companyGuid || !sameCompany[0].connectionId)) return sameCompany[0];
-      return {...current,connectionId:''};
-    }
-    if (payload.scopes) {
-      if (payload.scopes.length === 1 && (!saved || (saved.companyGuid
-        ? saved.companyGuid === payload.scopes[0].companyGuid
-        : saved.companyName === payload.scopes[0].companyName))) return payload.scopes[0];
-      onChoices?.(payload.scopes);
-      return null;
-    }
-    if (saved) return saved;
-    const known = (payload.connections ?? []).filter((c) => c.id && c.lastCompanyName);
-    const live = known.filter((c) => c.bridgeConnected && c.companyLoaded);
-    const preferred = readPreferredTallyConnectionId();
-    // No live connector: still open the saved reconciliation for the last company this account used.
-    const pick = live.find((c) => c.id === preferred) ?? live[0] ?? known.find((c) => c.id === preferred) ?? known[0];
-    if (!pick?.id || !pick.lastCompanyName) return null;
-    return { connectionId: pick.id, companyName: pick.lastCompanyName };
-  } catch {
-    return null;
-  }
+export function resolveGstScope(choices: GstScopeInput[], connections: CompanyStatus[], current?: GstScopeInput) {
+  const statuses = new Map<string, CompanyStatus>();
+  for (const row of connections) if (row.id) statuses.set(row.id, row);
+  let saved = null;
+  try { saved = localStorage.getItem(preference); } catch { /* No preference. */ }
+  return chooseCompany(choices, statuses, saved, current);
 }
 
 export class GstApiError extends Error {
@@ -164,7 +135,7 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
+export type GstSide = { raw?: { voucherDate?: string }; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
 export type GstDecision = { decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
 
 export type GstItem = {
@@ -176,6 +147,7 @@ export type GstItem = {
 export type GstSupplierRow = { gstin: string; name: string; invoices: number; exceptions: number; claimed: number; available: number; atRisk: number; filer: string };
 
 export type GstRun = {
+  relatedItems?: GstItem[];
   portalItems?: GstItem[];
   run: { id: string; createdAt: string; gstin: string; periods: string[]; booksAsOf: string | null; dataVersions: Record<string, string>;
     totals: {

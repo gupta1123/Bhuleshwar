@@ -106,7 +106,7 @@ export function needsReview(i:GstItem) {
 export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
   const types:string[]=[];
   if (i.bucket==="matched") return types;
-  const a=i.books ?? i.g2b?.laterBooking, b=i.g2b ?? i.g2a;
+  const a=i.books ?? i.g2b?.laterBooking ?? null, b=i.g2b ?? i.g2a;
   if (i.g2b?.skippedBooking || (typeof possible==="object" && possible.gstin!==i.gstin) ||
       (!!a && i.gstin?.length===14)) types.push("Check GSTIN");
   else if (possible && i.docType==="crn") types.push("Credit / debit notes");
@@ -132,7 +132,7 @@ export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
   if (i.bucket==="ineligible") types.push("Check eligibility");
   if (i.bucket==="reopened") types.push("Changed since last run");
   if (i.bucket==="periodShift" && !types.includes("Different month")) types.push("Different month");
-  return types.length ? types : ["Other checks"];
+  return types.length ? [...new Set(types)] : ["Other checks"];
 }
 
 // Saved document amount before deductions. Never substitute a missing taxable base.

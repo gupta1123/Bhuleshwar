@@ -5770,14 +5770,20 @@ export function supplierAllocations(xml, ledger, invoice, target = {}, balances 
   }
   const {opening=null,closing=null} = balances;
   const variance = incomplete || opening===null || closing===null ? null : closing-opening-movement;
-  const billNet = originalRef && originals.length===1 && newRefs===1 && !ambiguous && variance===0 ? reference/100 : null;
+  // A supplier payment may open a reference which the purchase then consumes.
+  // Require the actual purchase voucher, not an unrelated matching reference.
+  const payment = entries.find(e=>/^payment$/i.test(e.type) && /^new ref$/i.test(e.kind) && e.amount < 0);
+  const purchase = entries.find(e=>/^purchase$/i.test(e.type) && /^agst ref$/i.test(e.kind) &&
+    e.date===target.voucherDate && e.number===target.voucherNumber && e.amount > 0);
+  const paymentFirst = !!(payment && purchase && payment.date < purchase.date && entries.length===2 && reference===0);
+  const billNet = (originalRef || paymentFirst) && originals.length===1 && newRefs===1 && !ambiguous && variance===0 ? reference/100 : null;
   return {ledger,invoice,entries,otherAdvances,
     voucherLines:originals.length===1 ? originals[0] : null, voucherMatches:originals.length,
     supplierLedger:{
       transactions:transactions.sort((a,b)=>String(a.date).localeCompare(String(b.date))),
       incomplete,transactionCount:[...activity.values()].reduce((sum,r)=>sum+r.count,0),
       opening:opening===null?null:opening/100,closing:closing===null?null:closing/100,
-      variance:variance===null?null:variance/100, billNet,
+      variance:variance===null?null:variance/100, billNet, paymentFirst:paymentFirst && billNet!==null,
       activity:[...activity.values()].sort((a,b)=>a.month.localeCompare(b.month)).map(r=>({
         ...r,debit:r.debit/100,credit:r.credit/100,advance:r.advance/100,onAccount:r.onAccount/100,unallocated:r.unallocated/100
       }))

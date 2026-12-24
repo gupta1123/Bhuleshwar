@@ -165,6 +165,8 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
 
     const tax = { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 };
     const rates = new Map();
+    const costs = [];
+    let voucherNet = 0, partyLines = 0, partyAmount = 0;
     let extra = 0, output = false, ambiguous = false;
     for (const entry of voucherEntries(block)) {
       const ledgerName = field(entry, "LEDGERNAME");
@@ -172,6 +174,8 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       const kind = ledgerKind(ledgerName, ledgers, groups);
       const amount = Number(field(entry, "AMOUNT")) || 0;
       if (!amount) continue;
+      voucherNet += amount;
+      if (ledgerName.toLowerCase()===party.toLowerCase()) { partyLines++; partyAmount=amount; }
       if (kind && kind !== "taxable" && /\boutput\b/i.test(ledgerName)) {
         output = true;
         continue;
@@ -185,7 +189,10 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       } else if (!kind && purchaseSide && ledgerName.toLowerCase() !== party.toLowerCase() &&
                  !/\b(tds|tcs|round\s*off|discount|advance|exempt|non[- ]?gst)\b/i.test(ledgerName)) {
         const ledger = ledgers.get(ledgerName.toLowerCase());
-        if (ledger && (ancestor(groups, ledger.parent, expenseGroups) || /^freight\b/i.test(ledgerName))) extra += Math.abs(amount);
+        if (ledger && (ancestor(groups, ledger.parent, expenseGroups) || /^freight\b/i.test(ledgerName))) {
+          extra += Math.abs(amount);
+          costs.push(round2(Math.abs(amount)));
+        }
       }
     }
     for (const key of Object.keys(tax)) tax[key] = round2(tax[key]);
@@ -194,7 +201,25 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       skipped.outputGst.push({ voucherNumber: number, partyName: party });
       continue;
     }
-    if (!output && !ambiguous && supportedBase(tax, rates, extra)) tax.taxable = round2(tax.taxable + extra);
+    // Keep the purchase-account amount and the expense evidence independent of GST returns.
+    // Whole-rupee splits and mixed rates can defeat the strict rate test.
+    const purchaseBase = tax.taxable;
+    const candidate = round2(purchaseBase + extra);
+    const balanced = partyLines===1 && partyAmount>0 && round2(voucherNet)===0;
+    const singleRate = (tax.igst && !tax.cgst && !tax.sgst && rates.has("igst")) ||
+      (!tax.igst && tax.cgst && tax.sgst && rates.has("cgst") && rates.get("cgst")===rates.get("sgst"));
+    const fits = (value,limit) => [...rates].every(([head,rate]) =>
+      Math.abs(Math.round(value*rate)-Math.round(tax[head]*100))<=limit);
+    const eligible = base==="purchase" && balanced && !output && !ambiguous && !tax.cess &&
+      singleRate && taxSum>0 && extra>0 && !fits(purchaseBase,50);
+    let baseReview;
+    if (!output && !ambiguous && supportedBase(tax, rates, extra)) tax.taxable = candidate;
+    else if (eligible) {
+      // A candidate is not proof of taxability. Preserve the independently
+      // recorded debit lines for review even if their rate label is wrong.
+      baseReview = {purchaseBase, costs, candidate,
+        reason: fits(candidate,100) ? "rounding" : "split"};
+    }
     const narration = field(block, "NARRATION");
     vouchers.push({
       voucherNumber: number,
@@ -206,6 +231,7 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       supplierInvoiceDate: isoFromTally(field(block, "REFERENCEDATE")) || date,
       docType: base === "debit note" ? "crn" : "inv",
       taxRate: tax.taxable ? Math.round((taxSum / tax.taxable) * 100) : 0,
+      ...(baseReview ? {baseReview} : {}),
       taxableValue: tax.taxable, cgst: tax.cgst, sgst: tax.sgst, igst: tax.igst, cess: tax.cess,
       roundOff: 0,
       grandTotal: round2(tax.taxable + taxSum + tax.cess),

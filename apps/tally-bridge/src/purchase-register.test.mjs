@@ -190,3 +190,12 @@ test("only include purchase-side costs supported by the recorded input tax heads
   assert.equal(vouchers.at(-1).cgst,90);
   assert.equal(skipped.outputGst[0].voucherNumber,"DBN");
 });
+
+test("mixed expenses remain provisional and need a balanced voucher",()=>{
+  const make=total=>voucher({lines:[["Vertex Industrial",total],["Freight",-6946],["Freight",-225],
+    ["Input ITC CGST 9%",-625],["Input ITC SGST 9%",-625]]});
+  const [ok,bad]=run(make(8421),make(8000)).vouchers;
+  assert.equal(ok.taxableValue,0);
+  assert.deepEqual(ok.baseReview,{purchaseBase:0,costs:[6946,225],candidate:7171,reason:"split"});
+  assert.equal(bad.baseReview,undefined);
+});

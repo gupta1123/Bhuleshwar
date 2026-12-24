@@ -66,6 +66,14 @@ test("bridge prior year, reconcile supplier separately and keep advances off the
     voucher("20260407","Payment","-20","Advance","unrelated")+voucher("20260408","Payment","-15","On Account","")+
     voucher("20260409","Credit Note","1 Cr","Agst Ref");
   const target={voucherDate:"2026-03-31",voucherNumber:"1"};
+  const pre=voucher("20260301","Payment","-118.20","New Ref");
+  const applied=voucher("20260331","Purchase","118.20","Agst Ref");
+  const check=xml=>supplierAllocations(xml,"Steel","A",target,{opening:0,closing:0}).supplierLedger;
+  assert.equal(check(pre+applied).billNet,0);
+  assert.equal(check(pre+applied).paymentFirst,true);
+  assert.equal(check(pre+applied.replace("Agst Ref","On Account")).billNet,null);
+  assert.equal(check(pre+applied.replace("Purchase","Journal")).billNet,null);
+  assert.equal(check(pre.replace("20260301","20260401")+applied).billNet,null);
   const x=supplierAllocations(history,"Steel","A",target,{opening:500,closing:2100});
   assert.equal(x.supplierLedger.variance,0);
   assert.equal(x.supplierLedger.billNet,61);

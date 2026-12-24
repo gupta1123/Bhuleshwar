@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import { fmtDate, inr, isGstDemo, type GstItem, type GstScopeInput } from "@/lib/gst-client";
+import {rateConflict} from "./invoice-review";
 import { btn } from "./gst-ui";
 
 type Activity = {advance:number;onAccount:number;unallocated:number};
@@ -120,6 +121,8 @@ export function SupplierEvidence({item,scope,preview,runId}:{runId:string;item:G
     {message && <p>{message}</p>}
     {result && <div className="space-y-1 rounded-lg border p-3">
       <b>{result.invoice} · {fmtDate(result.dateFrom)} – {fmtDate(result.dateTo)}</b>
+      {result.voucherLines && rateConflict(item.g2a,result.voucherLines) &&
+        <p className="text-amber-900">The GST rate in a Tally ledger name differs from GSTR-2A. Check the ledger and original invoice.</p>}
       {result.voucherLines?.length ? <details>
         <summary className="cursor-pointer font-medium">Voucher ledger lines</summary>
         {result.voucherLines.map((line,i)=><div key={i} className="flex flex-wrap justify-between gap-1">

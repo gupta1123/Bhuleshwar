@@ -1,3 +1,4 @@
+import {relatedReports} from "./invoice-review.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {documentBreakdown, sourceFigures, monthlyItems} from "./gst-figures.ts";
@@ -30,13 +31,23 @@ test("portal month is independent of booking month and missing 3B is not zero", 
   assert.equal(sourceFigures(run).return3B.net,4099);
 });
 
-test("a December booking stays visible in November after both returns arrive",()=>{
-  const row = {...item("inv",30,{invoiceDate:"2026-11-30"}), period:"2026-12",bucket:"periodShift"};
-  row.books={...row.books,period:"2026-12"};
-  row.g2b={...row.g2b,period:"2026-11"};
-  const nov = monthlyItems([row],["2026-11"]);
-  assert.equal(nov[0].g2b.laterBooking.period,"2026-12");
-  assert.equal(documentBreakdown(nov,"books").total,0);
-  assert.equal(documentBreakdown(nov,"g2b").total,3000);
-  assert.deepEqual(monthlyItems([row],["2026-11","2026-12"]),[row]);
+test("a cross-year booking has one review owner and a separate reporting link",()=>{
+  const row = {...item("inv",30), key:"a", period:"2027-01",bucket:"periodShift"};
+  row.books={...row.books,period:"2027-01"};
+  row.g2b={...row.g2b,period:"2026-12"};
+  const dec = monthlyItems([row],["2026-12"]);
+  assert.deepEqual(dec,[]);
+  const links = relatedReports([row],dec,["2026-12"]);
+  assert.deepEqual(links,[row]);
+  assert.equal(documentBreakdown(links,"g2b").total,3000);
+  assert.deepEqual(monthlyItems([row],["2027-01"]),[row]);
+  assert.deepEqual(monthlyItems([row],["2026-12","2027-01"]),[row]);
+});
+
+test("context outside the run keeps its assigned review month",()=>{
+  for (const period of ["2026-09","2026-12"]) {
+    const row={key:"ctx",period:"2026-10",books:null,g2b:{period:"2026-10",laterBooking:{period}}};
+    assert.deepEqual(monthlyItems([row],["2026-10"]),[row]);
+    assert.deepEqual(monthlyItems([row],[period]),[]);
+  }
 });

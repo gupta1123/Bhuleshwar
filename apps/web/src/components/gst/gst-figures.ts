@@ -56,16 +56,7 @@ export function sourceFigures(run: GstRun) {
   };
 }
 
-// Keep a link visible in its reporting month when the next month's books
-// become a full reconciliation period. Only the booking month owns its tax.
+// The engine assigns one review period. Portal totals and links follow the report date separately.
 export function monthlyItems(rows: GstItem[], periods: string[]): GstItem[] {
-  return rows.flatMap((row): GstItem[] => {
-    if (periods.includes(row.period)) return [row];
-    const {books,g2b} = row;
-    if (!books?.period || !g2b?.period || !periods.includes(g2b.period) ||
-        books.period <= g2b.period || row.matchType === "fuzzy" ||
-        !books.invoiceDate || books.invoiceDate !== g2b.invoiceDate ||
-        !["periodShift","ineligible"].includes(row.bucket)) return [];
-    return [{...row,period:g2b.period,books:null,g2b:{...g2b,laterBooking:books},atRisk:0}];
-  });
+  return rows.filter(row => periods.includes(row.period));
 }

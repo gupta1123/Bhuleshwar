@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
+import {portalRates,rateConflict,needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
 const side = (cgst,taxable=0)=>({tax:{cgst,sgst:cgst,igst:0,cess:0,taxable}});
 test("a zero import with GST is unverified and the GST difference remains measurable",()=>{
   const books=side(625);
@@ -56,7 +56,7 @@ test("a reciprocal swap is discoverable by amount, date and number",()=>{
   const b={...row,books:y,g2b:{...x,invoiceNo:"10"}};
   assert.equal(possibleReferences([a,b]).get(a),b);
   assert.equal(possibleReferences([a,b,{...b}]).size,0);
-  assert.deepEqual(issueTypes(a,true),["Check invoice no.","Date mismatch","Amount mismatch"]);
+  assert.deepEqual(issueTypes(a,true),["Check invoice no.","Possible swap","Date mismatch","Amount mismatch"]);
   assert.equal(invoiceValue(a),586200);
   assert.equal(gstMagnitude(a,"gap"),18600);
   assert.equal(invoiceValue({...a,books:side(447)}),-1);
@@ -74,4 +74,23 @@ test('malformed GSTINs and credit notes are hints only, never competing with ski
   assert.equal(possibleReferences([c,d]).get(c),d);
   assert.ok(issueTypes(c,d).includes("Credit / debit notes"));
   assert.equal(possibleReferences([c,d,{...d}]).size,0);
+});
+
+test("reference leads allow one rupee per head, reject competing near matches",()=>{
+  const meta={gstin:"supplier",flags:[],docType:"inv"};
+  const books={...side(2154,23941),invoiceDate:"2026-10-01",invoiceNo:"CR75"};
+  const a={...meta,books,bucket:"booksOnly"};
+  const b={...meta,g2b:{...books,...side(2154.6,23940),invoiceNo:"CR74"},bucket:"portalOnly"};
+  assert.equal(possibleReferences([a,b]).get(a),b);
+  assert.equal(possibleReferences([a,b,{...b,g2b:{...b.g2b,...side(2154,23941)}}]).size,0);
+  assert.equal(possibleReferences([a,{...b,g2b:{...b.g2b,...side(2154,23939.99)}}]).size,0);
+});
+test("compare explicit GST ledger labels only with a single portal rate",()=>{
+  const portal={raw:{itms:[{itm_det:{rt:5,txval:8095}}]}};
+  assert.deepEqual(portalRates(portal),[{rate:5,base:8095}]);
+  const lines=[{ledger:"Input CGST - @9%"}];
+  assert.ok(rateConflict(portal,lines));
+  assert.ok(!rateConflict(portal,[{ledger:"Input SGST @2.5%"}]));
+  assert.ok(!rateConflict(null,lines));
+  assert.ok(!rateConflict({raw:{itms:[...portal.raw.itms,...portal.raw.itms]}},lines));
 });

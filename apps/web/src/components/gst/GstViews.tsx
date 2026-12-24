@@ -10,7 +10,7 @@ import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
-import { needsReview, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
+import { needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
@@ -58,7 +58,7 @@ function statusOf(item: GstItem) {
   if (item.g2b?.skippedBooking || (item.books && item.gstin?.length===14)) return "Check GSTIN";
   if (item.books?.relatedNotes?.length) return "Check debit note";
   if (item.matchType==="fuzzy") return "Confirm reference";
-  if (item.bucket==="periodShift" && item.reason.includes("Check amounts")) return "Month and amount";
+  if (item.bucket==="periodShift" && issueTypes(item).includes("Amount mismatch")) return "Month and amount";
   if (item.bucket==="booksOnly" && taxOf(item.books)===0) return "No GST recorded";
   if (uncertainBase(item.books) && item.bucket==="valueDiff") return "Verify taxable base";
   if (taxableDiff(item)) return "Taxable value differs";
@@ -103,7 +103,7 @@ function whyShort(item: GstItem) {
   if(item.books && item.gstin?.length===14) return "Tally returned an incomplete GSTIN. Check the original voucher and supplier registration before chasing the supplier.";
   if(item.books?.relatedNotes?.length) return "Tally debit note "+item.books.relatedNotes.map(n=>n.number).join(", ")+" uses this reference. Verify the allocation and corresponding supplier credit note before adjusting GST.";
   if(item.bucket==="booksOnly" && taxOf(item.books)===0) return "No input GST was recorded. Check the tax treatment before treating this as missing credit.";
-  if(item.bucket==="periodShift" && item.reason.includes("Check amounts")) return "The months differ and the values need review. Compare the taxable base and each GST head with the original.";
+  if(item.bucket==="periodShift" && issueTypes(item).includes("Amount mismatch")) return "The months differ and the values need review. Compare the taxable base and each GST head with the original.";
   if(item.matchType==="fuzzy" && item.reason.startsWith("Approximate reference")) return item.reason;
   if (item.g2b?.laterBooking) return "Booked in "+periodLabel(item.g2b.laterBooking.period!)+". Excluded from this month’s Tally total. Check the amounts below.";
   if (item.bucket==="valueDiff" && item.books && item.g2b) {
@@ -117,7 +117,7 @@ function whyShort(item: GstItem) {
 function nextStep(item: GstItem): { label: string; tone: Tone } {
   if (item.g2b?.skippedBooking || item.gstin?.length===14) return {label:"Check GSTIN",tone:"warn"};
   if (item.books?.relatedNotes?.length) return {label:"Check debit note",tone:"warn"};
-  if (item.bucket==="periodShift" && item.reason.includes("Check amounts")) return {label:"Compare periods and values",tone:"warn"};
+  if (item.bucket==="periodShift" && issueTypes(item).includes("Amount mismatch")) return {label:"Compare periods and values",tone:"warn"};
   if (item.matchType === "fuzzy") return { label: "Confirm invoice number", tone: "warn" };
   if (taxableDiff(item)) return { label: "Verify taxable value", tone: "warn" };
   if (isDateOnly(item)) return { label: "Verify invoice date", tone: "warn" };
@@ -283,7 +283,7 @@ export function OverviewView({ run, skipped, wholeRun, onOpen, onRun }: { run: G
             <div className="mt-3 flex flex-wrap justify-between gap-2 text-[12px] text-stone-600">
               {segments.map(s => <span key={s.label} className="flex items-center gap-1.5"><i className="size-2 rounded-sm" style={{background:s.color}}/><b className="text-stone-900">{s.count}</b>{s.label}</span>)}
             </div>
-            {cross > 0 && <button className={overviewLink+" mt-3"} onClick={()=>onOpen(items.some(extraCrossMonth) ? "cross" : "g:timing")}>{cross} linked to another GSTR-2B month <ArrowRight className="size-4"/></button>}
+            {cross > 0 && <button className={overviewLink+" mt-3"} onClick={()=>onOpen("cross")}>{cross} linked to another GSTR-2B month <ArrowRight className="size-4"/></button>}
           </div>
           <div className="min-w-0 border-t border-stone-200 bg-[#fafaf7] p-5 sm:p-6 md:border-l md:border-t-0">
             <h2 className="mb-3 text-[15px] font-semibold">GST amounts by source</h2>
@@ -297,7 +297,7 @@ export function OverviewView({ run, skipped, wholeRun, onOpen, onRun }: { run: G
           </div>
         </div>
         <CalculationDetails key={run.run.periods.join()} figures={figures} run={run} wholeRun={wholeRun}
-          onCross={()=>onOpen(items.some(extraCrossMonth) ? "cross" : "g:timing")}/>
+          onCross={()=>onOpen("cross")}/>
       </section>
       <section className={`${card} overflow-hidden`}>
         <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-6">
@@ -342,6 +342,8 @@ const ROWS: { label: string; get: (s: Side) => number; total?: boolean; optional
 function CompareGrid({ item: original }: { item: GstItem }) {
   const item = original.g2b?.laterBooking ? {...original,books:original.g2b.laterBooking} : original;
   const portal = item.g2b ?? item.g2a;
+  const base = item.books?.raw?.baseReview;
+  const rates = portalRates(item.g2a);
   const portalName = item.g2b ? "GSTR-2B" : "GSTR-2A";
   const differs = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) >= 0.005;
   // 2A is only worth a column when it tells a different story from 2B.
@@ -364,10 +366,13 @@ function CompareGrid({ item: original }: { item: GstItem }) {
         <span>Booked in Tally · {bookingDate(item.books)}</span>
         {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
       </div>}
-      {item.books?.raw?.baseReview && <p className="mb-2 text-xs text-stone-700">
-        {item.books.baseEvidence ? "Base includes Tally expense lines" : "Verify Tally expense lines"} · {money(item.books.raw.baseReview.purchaseBase)} + {item.books.raw.baseReview.costs.map(c=>money(c)).join(" + ")}.
-        {item.books.baseEvidence==="split" ? " The amounts agree with the GSTR-2A rate split." : item.books.baseEvidence ? " Tax heads agree within tolerance." : " Tax treatment is unconfirmed."}
-      </p>}
+      {base && <div className="mb-2 space-y-1 text-xs text-stone-700">
+        <p>{item.books?.baseEvidence ? "Tally base" : "Check Tally expenses"} · {[base.purchaseBase,...base.costs].filter(Boolean).map(c=>money(c)).join(" + ")}
+          {!item.books?.baseEvidence && portal && <> · If fully taxable, {deltaText(delta(base.candidate,portal.tax.taxable))} vs {portalName}</>}
+        </p>
+        {rates.length>0 && <p>GSTR-2A · {rates.map(r=>money(r.base)+" at "+r.rate+"%").join(" + ")}</p>}
+        {!item.books?.baseEvidence && <p>Confirm taxable charges and GST rates on the original invoice.</p>}
+      </div>}
       {crossMonth(item) && <p className="mb-2 text-[13px] font-medium text-[#15614f]">Linked to {periodLabel(item.g2b!.period!)} GSTR-2B · Booked in {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} Tally</p>}
       <div className="space-y-2 text-[13px] sm:hidden">
         {cols.map(([name,side])=><div key={name} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-stone-50 px-3 py-2">
@@ -512,7 +517,7 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
               <span className="text-[13px] font-medium">{item.invoiceNo}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-[12.5px] text-[#3d3530]">
-              <p>{swap && other ? <>Tally {item.invoiceNo} agrees with GSTR-2B {other.invoiceNo} on date and taxable value, and the reverse also holds. Check both original invoices. The comparison below uses the recorded numbers.</> : other ? <>{candidate?.gstin!==item.gstin ? "GSTIN differs. Verify the supplier on both originals." : item.docType==="crn" ? "Similar amounts on another note. Check the original adjustment and date." : "Same GSTIN, date and taxable value."} Compare the original with {candidate?.books ? "Tally" : "GSTR-2B"} <strong>{other.invoiceNo}</strong> ({money(taxOf(other))} GST) before editing or booking. These records are still separate.</> : whyShort(item)}{flags.length ? <span className="text-[#6b6157]"> ({flags.join(", ")})</span> : null}</p>
+              <p>{swap && other ? <>Tally {item.invoiceNo} agrees with GSTR-2B {other.invoiceNo} on date and taxable value, and the reverse also holds. Check both original invoices. The comparison below uses the recorded numbers.</> : other ? <>{candidate?.gstin!==item.gstin ? <>GSTIN differs ({item.gstin} vs {candidate?.gstin}). Verify the supplier on both originals.</> : item.docType==="crn" ? "Similar amounts on another note. Check the original adjustment and date." : "Same GSTIN and date. Amounts are within ₹1 per tax head and taxable value."} Compare the original with {candidate?.books ? "Tally" : "GSTR-2B"} <strong>{other.invoiceNo}</strong> ({money(taxOf(other))} GST) before editing or booking. These records are still separate.</> : whyShort(item)}{flags.length ? <span className="text-[#6b6157]"> ({flags.join(", ")})</span> : null}</p>
 
             </div>
           </section>
@@ -803,14 +808,10 @@ function crossMonth(i: GstItem) {
   return !!period && !!i.g2b?.period && period !== i.g2b.period;
 }
 
-function extraCrossMonth(i:GstItem) {
-  return crossMonth(i) && (i.bucket !== "periodShift" || !needsReview(i));
-}
-
 function inFilter(item: GstItem, full: string) {
   const [id, months] = full.split("@");
   if (months && !months.split(",").includes(item.period)) return false;
-  if (id === "cross") return crossMonth(item);
+  if (id === "cross") return !!item.books && crossMonth(item);
   if (id === "all") return true;
   if (id === "needs") return needsReview(item);
   if (["check","rcm","timing","hold","done","matched"].includes(id)) return reviewQueue(item)===id;

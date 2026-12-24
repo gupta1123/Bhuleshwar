@@ -38,29 +38,9 @@ export function gstMagnitude(i: GstItem, sort: string, copies = 1) {
 
 // One mutually unique candidate only. This never changes the stored match or totals.
 export function possibleReferences(items: GstItem[]) {
-  const groups = new Map<string,GstItem[]>();
   const result = new Map<GstItem,GstItem>();
-  for (const i of items) {
-    const side = i.bucket==="booksOnly" ? i.books : i.bucket==="portalOnly" ? i.g2b : null;
-    if (!side || i.docType!=="inv" || !i.gstin || !side.invoiceDate || !side.invoiceNo ||
-        side.skippedBooking || side.rcm || i.flags.includes("rcm") || !side.tax.taxable || !gst(side)) continue;
-    const id = [i.gstin,side.invoiceDate,Math.round(side.tax.taxable*100)].join("|");
-    const group = groups.get(id) ?? [];
-    group.push(i);
-    groups.set(id,group);
-  }
-  for (const group of groups.values()) {
-    if (group.length!==2) continue;
-    const a = group.find(i=>i.bucket==="booksOnly"), b = group.find(i=>i.bucket==="portalOnly");
-    if (!a?.books || !b?.g2b || a.books.invoiceNo===b.g2b.invoiceNo) continue;
-    const x=a.books.tax,y=b.g2b.tax;
-    if (Math.abs(gst(a.books)-gst(b.g2b))>100 ||
-      (["cgst","sgst","igst","cess"] as const).some(k=>Math.abs(Math.round(x[k]*100)-Math.round(y[k]*100))>100)) continue;
-    result.set(a,b);
-    result.set(b,a);
-  }
   // Never merge notes or differing GSTINs. Offer only mutually unique leads.
-  const open=items.filter(i=>!result.has(i) && !i.flags.includes("rcm") &&
+  const open=items.filter(i=> !i.flags.includes("rcm") &&
     (i.bucket==="booksOnly" && i.books || i.bucket==="portalOnly" && i.g2b && !i.g2b.skippedBooking));
   const candidates = new Map<GstItem,GstItem[]>();
   const clean=(n:string)=>n.toUpperCase().replace(/[^A-Z0-9]/g,"");
@@ -73,7 +53,11 @@ export function possibleReferences(items: GstItem[]) {
         a.gstin?.slice(0,12)===b.gstin?.slice(0,12) && clean(x.invoiceNo)===clean(y.invoiceNo) && x.invoiceDate===y.invoiceDate;
       const note=a.docType==="crn" && a.gstin && a.gstin===b.gstin &&
         Math.abs(Date.parse(x.invoiceDate)-Date.parse(y.invoiceDate))<=31*86400000;
-      if(!identity && !note) continue;
+      // Use the same per-head tolerance as the review. This is a lead only.
+      const invoice=a.docType==="inv" && a.gstin && a.gstin===b.gstin &&
+        x.invoiceDate===y.invoiceDate && x.invoiceNo!==y.invoiceNo &&
+        x.tax.taxable && y.tax.taxable && gst(y) && !uncertainBase(x);
+      if(!identity && !note && !invoice) continue;
       if((["taxable","cgst","sgst","igst","cess"] as const).some(k=>Math.abs(Math.round(x.tax[k]*100)-Math.round(y.tax[k]*100))>100)) continue;
       candidates.set(a,[...(candidates.get(a)??[]),b]);
       candidates.set(b,[...(candidates.get(b)??[]),a]);
@@ -111,6 +95,7 @@ export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
       (!!a && i.gstin?.length===14)) types.push("Check GSTIN");
   else if (possible && i.docType==="crn") types.push("Credit / debit notes");
   else if (possible || i.matchType==="fuzzy") types.push("Check invoice no.");
+  if (possible && i.bucket==="valueDiff") types.push("Possible swap");
   if (a?.relatedNotes?.length) types.push("Credit / debit notes");
   if (i.bucket==="booksOnly" && a && !gst(a)) types.push("No GST recorded");
   if (i.bucket==="portalOnly" && !a && !possible && !i.g2b?.skippedBooking) types.push("No Tally link");
@@ -139,4 +124,24 @@ export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
 export function invoiceValue(i:GstItem) {
   const side=i.books ?? i.g2b?.laterBooking ?? i.g2b ?? i.g2a;
   return !side || uncertainBase(side) ? -1 : Math.abs(Math.round(side.tax.taxable*100)+gst(side));
+}
+
+
+export function portalRates(side: GstSide) {
+  const lines = (side?.raw as {itms?:unknown} | undefined)?.itms;
+  if (!Array.isArray(lines)) return [];
+  return lines.flatMap(line=>{
+    const d=line?.itm_det;
+    return Number.isFinite(d?.rt) && Number.isFinite(d?.txval)
+      ? [{rate:Number(d.rt),base:Number(d.txval)}] : [];
+  });
+}
+
+export function rateConflict(side:GstSide, lines:{ledger:string}[]) {
+  const rates=portalRates(side);
+  if (rates.length!==1 || rates[0].rate<=0) return false;
+  return lines.some(({ledger})=>{
+    const m=ledger.match(/\binput\s+(cgst|sgst|igst)\s*[-:]?\s*@?\s*(\d+(?:\.\d+)?)\s*%/i);
+    return !!m && Number(m[2])*(m[1].toLowerCase()==="igst"?1:2)!==rates[0].rate;
+  });
 }

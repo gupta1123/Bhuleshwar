@@ -13,7 +13,7 @@ function gst(side: GstSide) {
 }
 
 export function uncertainBase(side: GstSide) {
-  return !!side && side.tax.taxable===0 && gst(side)!==0;
+  return !!side && ((side.tax.taxable===0 && gst(side)!==0) || (!!side.raw?.baseReview && !side.baseEvidence));
 }
 
 export function reviewQueue(i: GstItem) {
@@ -43,7 +43,7 @@ export function possibleReferences(items: GstItem[]) {
   for (const i of items) {
     const side = i.bucket==="booksOnly" ? i.books : i.bucket==="portalOnly" ? i.g2b : null;
     if (!side || i.docType!=="inv" || !i.gstin || !side.invoiceDate || !side.invoiceNo ||
-        side.rcm || i.flags.includes("rcm") || !side.tax.taxable || !gst(side)) continue;
+        side.skippedBooking || side.rcm || i.flags.includes("rcm") || !side.tax.taxable || !gst(side)) continue;
     const id = [i.gstin,side.invoiceDate,Math.round(side.tax.taxable*100)].join("|");
     const group = groups.get(id) ?? [];
     group.push(i);
@@ -59,6 +59,27 @@ export function possibleReferences(items: GstItem[]) {
     result.set(a,b);
     result.set(b,a);
   }
+  // Never merge notes or differing GSTINs. Offer only mutually unique leads.
+  const open=items.filter(i=>!result.has(i) && !i.flags.includes("rcm") &&
+    (i.bucket==="booksOnly" && i.books || i.bucket==="portalOnly" && i.g2b && !i.g2b.skippedBooking));
+  const candidates = new Map<GstItem,GstItem[]>();
+  const clean=(n:string)=>n.toUpperCase().replace(/[^A-Z0-9]/g,"");
+  for(const a of open) {
+    if(!a.books || a.books.rcm || !a.books.invoiceNo || !a.books.invoiceDate || !gst(a.books)) continue;
+    for(const b of open) {
+      if(!b.g2b || b.g2b.rcm || !b.g2b.invoiceNo || !b.g2b.invoiceDate || a.docType!==b.docType) continue;
+      const x=a.books,y=b.g2b;
+      const identity=a.gstin!==b.gstin && (a.gstin?.length===14 || b.gstin?.length===14) &&
+        a.gstin?.slice(0,12)===b.gstin?.slice(0,12) && clean(x.invoiceNo)===clean(y.invoiceNo) && x.invoiceDate===y.invoiceDate;
+      const note=a.docType==="crn" && a.gstin && a.gstin===b.gstin &&
+        Math.abs(Date.parse(x.invoiceDate)-Date.parse(y.invoiceDate))<=31*86400000;
+      if(!identity && !note) continue;
+      if((["taxable","cgst","sgst","igst","cess"] as const).some(k=>Math.abs(Math.round(x.tax[k]*100)-Math.round(y.tax[k]*100))>100)) continue;
+      candidates.set(a,[...(candidates.get(a)??[]),b]);
+      candidates.set(b,[...(candidates.get(b)??[]),a]);
+    }
+  }
+  for(const [i,list] of candidates) if(list.length===1 && candidates.get(list[0])?.length===1) result.set(i,list[0]);
   // For a swap both cross-pairs must agree, and neither can have a competing candidate.
   const pairs = items.filter(i=>i.bucket==="valueDiff" && i.docType==="inv" && i.gstin &&
     i.books && i.g2b && !i.g2b.rcm && !i.flags.includes("rcm") && i.matchType!=="fuzzy");
@@ -82,21 +103,26 @@ export function needsReview(i:GstItem) {
   return ["check","timing","rcm"].includes(reviewQueue(i));
 }
 
-export function issueTypes(i:GstItem, possible=false) {
+export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
   const types:string[]=[];
   if (i.bucket==="matched") return types;
   const a=i.books ?? i.g2b?.laterBooking, b=i.g2b ?? i.g2a;
-  if (possible || i.matchType==="fuzzy") types.push("Check invoice no.");
-  if (i.bucket==="portalOnly" && !a && !possible) types.push("No Tally link");
+  if (i.g2b?.skippedBooking || (typeof possible==="object" && possible.gstin!==i.gstin) ||
+      (!!a && i.gstin?.length===14)) types.push("Check GSTIN");
+  else if (possible && i.docType==="crn") types.push("Credit / debit notes");
+  else if (possible || i.matchType==="fuzzy") types.push("Check invoice no.");
+  if (a?.relatedNotes?.length) types.push("Credit / debit notes");
+  if (i.bucket==="booksOnly" && a && !gst(a)) types.push("No GST recorded");
+  if (i.bucket==="portalOnly" && !a && !possible && !i.g2b?.skippedBooking) types.push("No Tally link");
   if ((i.bucket==="booksOnly" && !possible) || i.bucket==="rule37A") types.push("Missing in GSTR-2B");
   if (i.g2a && !i.g2b) types.push("GSTR-2A only");
+  if (uncertainBase(a)) types.push("Unverified taxable base");
   if (a && b) {
     if (a.invoiceDate && b.invoiceDate && a.invoiceDate!==b.invoiceDate) types.push("Date mismatch");
     if (a.period && b.period && a.period!==b.period) types.push("Different month");
     const unknown=uncertainBase(a);
-    if (unknown) types.push("Unverified taxable base");
-    const limit=i.bucket==="valueDiff" ? 0 : 100;
-    if (Math.abs(gst(a)-gst(b))>limit || (["taxable","cgst","sgst","igst","cess"] as const).some(k=>
+    const limit=i.bucket==="valueDiff" && i.matchType!=="fuzzy" && !a.relatedNotes?.length ? 0 : 100;
+    if ((["taxable","cgst","sgst","igst","cess"] as const).some(k=>
       !(unknown && k==="taxable") && Math.abs(Math.round(a.tax[k]*100)-Math.round(b.tax[k]*100))>limit))
       types.push("Amount mismatch");
   }

@@ -61,3 +61,17 @@ test("a reciprocal swap is discoverable by amount, date and number",()=>{
   assert.equal(gstMagnitude(a,"gap"),18600);
   assert.equal(invoiceValue({...a,books:side(447)}),-1);
 });
+
+test('malformed GSTINs and credit notes are hints only, never competing with skipped vouchers',()=>{
+  const x={...side(20,100),invoiceDate:"2026-11-01",invoiceNo:"543"};
+  const a={bucket:"booksOnly",books:x,flags:[],docType:"inv",gstin:"27AAACI8271N1Z"};
+  const b={bucket:"portalOnly",g2b:x,flags:[],docType:"inv",gstin:a.gstin+"2"};
+  assert.equal(possibleReferences([a,b]).get(a),b);
+  assert.ok(issueTypes(b,a).includes("Check GSTIN"));
+  assert.equal(possibleReferences([a,{...b,g2b:{...x,skippedBooking:{}}}]).size,0);
+  const c={...a,docType:"crn",gstin:b.gstin};
+  const d={...b,docType:"crn",g2b:{...x,invoiceNo:"CN/1",invoiceDate:"2026-11-30"}};
+  assert.equal(possibleReferences([c,d]).get(c),d);
+  assert.ok(issueTypes(c,d).includes("Credit / debit notes"));
+  assert.equal(possibleReferences([c,d,{...d}]).size,0);
+});

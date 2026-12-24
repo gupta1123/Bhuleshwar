@@ -8,7 +8,7 @@ import { btn } from "./gst-ui";
 type Activity = {advance:number;onAccount:number;unallocated:number};
 type Ledger = {
   opening:number|null;closing:number|null;variance:number|null;billNet:number|null;
-  incomplete:boolean;transactionCount:number;
+  incomplete:boolean;transactionCount:number;paymentFirst?:boolean;
   transactions:(Activity & {date:string;type:string;number:string;amount:number})[];
   activity:(Activity & {month:string;type:string;count:number;debit:number;credit:number})[];
 };
@@ -20,6 +20,7 @@ function LedgerDetails({data}:{data:Ledger}) {
   const partial=transactionCount>transactions.length;
   return <div className="mt-3 space-y-2 border-t border-stone-200 pt-3 tabular-nums">
     <div className="flex flex-wrap justify-between gap-1 font-semibold"><span>Net against this bill</span><span>{billNet==null?"Unverified":balance(billNet)}</span></div>
+    {data.paymentFirst && <p>Payment opened this reference before the purchase was applied.</p>}
     <details>
       <summary className="cursor-pointer font-medium">Supplier account · {transactionCount} vouchers</summary>
       <div className="mt-2 flex flex-wrap justify-between gap-2">
@@ -42,6 +43,10 @@ function LedgerDetails({data}:{data:Ledger}) {
         </div>)}</div>
       </details>
     </details>
+    {partial && activity.some(a=>a.advance || a.onAccount || a.unallocated) && <details>
+      <summary className="cursor-pointer">Supplier adjustments by month</summary>
+      {activity.filter(a=>a.advance || a.onAccount || a.unallocated).map((a,i)=><div key={i}>{a.month} · {a.type} · Advances {balance(a.advance)} · On account {balance(a.onAccount)} · Unallocated {balance(a.unallocated)}</div>)}
+    </details>}
     {adjustments.length>0 && <details>
       <summary className="cursor-pointer text-amber-900">Advances and unallocated amounts ({adjustments.length}{partial?"+":""})</summary>
       <div className="max-h-52 overflow-auto">{adjustments.map((t,i)=><div key={i} className="border-t py-1">

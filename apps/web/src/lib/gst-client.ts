@@ -135,7 +135,9 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { raw?: { voucherDate?: string }; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
+export type GstSide = { raw?: { voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
+  baseEvidence?: "split"|"rounding"; skippedBooking?: {period:string;voucherNumber:string;partyName:string};
+  relatedNotes?: {number:string;period:string;gst:number}[]; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
 export type GstDecision = { decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
 
 export type GstItem = {

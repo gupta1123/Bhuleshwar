@@ -282,7 +282,7 @@ export function SettingsView({ scope }: { scope: GstScopeInput }) {
   return (
     <div className="grid items-start gap-3 lg:grid-cols-2">
     <Panel title="Matching rules" sub="Applied on the next reconciliation" className="space-y-4">
-      {field("Amount tolerance (₹)", "differences up to this still match", settings.tolerance.amount, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, amount: n } }))}
+      {field("Amount tolerance (₹)", "applies separately to the taxable value and each GST head", settings.tolerance.amount, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, amount: n } }))}
       {field("Percent tolerance (%)", "0 uses only the rupee tolerance", settings.tolerance.percent, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, percent: n } }))}
       {field("Date window (days)", "invoice date may differ by this much", settings.tolerance.dateWindowDays, (n) => setSettings({ ...settings, tolerance: { ...settings.tolerance, dateWindowDays: n } }))}
       <label className="flex items-center gap-2 text-xs text-[#3d3530]"><input type="checkbox" className="h-[15px] w-[15px] accent-[#2d2d2d]" checked={settings.fuzzy} onChange={(e) => setSettings({ ...settings, fuzzy: e.target.checked })} /> Link invoices with slightly different numbers</label>

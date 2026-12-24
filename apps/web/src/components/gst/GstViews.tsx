@@ -23,8 +23,8 @@ const rs = (value: unknown) => inr(Math.round(num(value)));
 type Group = { id: string; label: string; hint: string; buckets: string[]; tone: Tone; dot: string };
 const GROUPS: Group[] = [
   { id: "g:chase", label: "Missing in GSTR-2B", hint: "No corresponding 2B record in the selected period", buckets: ["booksOnly", "rule37A"], tone: "bad", dot: "#dd9a95" },
-  { id: "g:books", label: "Check Tally bookings", hint: "Not booked in Tally, booked twice, or credit blocked", buckets: ["ineligible", "duplicate", "portalOnly", "reopened"], tone: "info", dot: "#8fc0e0" },
-  { id: "g:amounts", label: "Amount or date mismatch", hint: "Filed by the supplier, but the tax or invoice date differs from Tally", buckets: ["valueDiff"], tone: "warn", dot: "#e3b667" },
+  { id: "g:books", label: "Check Tally bookings", hint: "Check unlinked entries, possible duplicates and credit restrictions", buckets: ["ineligible", "duplicate", "portalOnly", "reopened"], tone: "info", dot: "#8fc0e0" },
+  { id: "g:amounts", label: "Document differences", hint: "Compare references, amounts, dates and adjustments", buckets: ["valueDiff"], tone: "warn", dot: "#e3b667" },
   { id: "g:timing", label: "Different reporting month", hint: "The supplier filed it in another month", buckets: ["periodShift"], tone: "stone", dot: "#b8ac9a" },
 ];
 const groupOf = (bucket: string) => GROUPS.find((g) => g.buckets.includes(bucket));
@@ -55,6 +55,11 @@ const unclaimedOf = (item: GstItem) => (item.bucket === "portalOnly" ? taxOf(ite
 
 // One name per status, used by the filter rows, the badge and the side panel alike.
 function statusOf(item: GstItem) {
+  if (item.g2b?.skippedBooking || (item.books && item.gstin?.length===14)) return "Check GSTIN";
+  if (item.books?.relatedNotes?.length) return "Check debit note";
+  if (item.matchType==="fuzzy") return "Confirm reference";
+  if (item.bucket==="periodShift" && item.reason.includes("Check amounts")) return "Month and amount";
+  if (item.bucket==="booksOnly" && taxOf(item.books)===0) return "No GST recorded";
   if (uncertainBase(item.books) && item.bucket==="valueDiff") return "Verify taxable base";
   if (taxableDiff(item)) return "Taxable value differs";
   if (item.bucket === "valueDiff") return isDateOnly(item) ? "Date differs" : "Amount differs";
@@ -93,6 +98,13 @@ function statusLead(item: GstItem) {
   } as Record<string,string>)[item.bucket] ?? item.reason;
 }
 function whyShort(item: GstItem) {
+  const skipped=item.g2b?.skippedBooking;
+  if(skipped) return "Tally excluded voucher "+skipped.voucherNumber+" ("+skipped.partyName+") in "+periodLabel(skipped.period)+" because its GSTIN was missing. Check that voucher before booking.";
+  if(item.books && item.gstin?.length===14) return "Tally returned an incomplete GSTIN. Check the original voucher and supplier registration before chasing the supplier.";
+  if(item.books?.relatedNotes?.length) return "Tally debit note "+item.books.relatedNotes.map(n=>n.number).join(", ")+" uses this reference. Verify the allocation and corresponding supplier credit note before adjusting GST.";
+  if(item.bucket==="booksOnly" && taxOf(item.books)===0) return "No input GST was recorded. Check the tax treatment before treating this as missing credit.";
+  if(item.bucket==="periodShift" && item.reason.includes("Check amounts")) return "The months differ and the values need review. Compare the taxable base and each GST head with the original.";
+  if(item.matchType==="fuzzy" && item.reason.startsWith("Approximate reference")) return item.reason;
   if (item.g2b?.laterBooking) return "Booked in "+periodLabel(item.g2b.laterBooking.period!)+". Excluded from this month’s Tally total. Check the amounts below.";
   if (item.bucket==="valueDiff" && item.books && item.g2b) {
     const diff = delta(taxOf(item.books)!, taxOf(item.g2b)!);
@@ -103,6 +115,9 @@ function whyShort(item: GstItem) {
   return prefix + statusLead(item);
 }
 function nextStep(item: GstItem): { label: string; tone: Tone } {
+  if (item.g2b?.skippedBooking || item.gstin?.length===14) return {label:"Check GSTIN",tone:"warn"};
+  if (item.books?.relatedNotes?.length) return {label:"Check debit note",tone:"warn"};
+  if (item.bucket==="periodShift" && item.reason.includes("Check amounts")) return {label:"Compare periods and values",tone:"warn"};
   if (item.matchType === "fuzzy") return { label: "Confirm invoice number", tone: "warn" };
   if (taxableDiff(item)) return { label: "Verify taxable value", tone: "warn" };
   if (isDateOnly(item)) return { label: "Verify invoice date", tone: "warn" };
@@ -347,8 +362,12 @@ function CompareGrid({ item: original }: { item: GstItem }) {
     <div>
       {item.books && <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-600">
         <span>Booked in Tally · {bookingDate(item.books)}</span>
-        {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified · imported as ₹0</strong>}
+        {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
       </div>}
+      {item.books?.raw?.baseReview && <p className="mb-2 text-xs text-stone-700">
+        {item.books.baseEvidence ? "Base includes Tally expense lines" : "Verify Tally expense lines"} · {money(item.books.raw.baseReview.purchaseBase)} + {item.books.raw.baseReview.costs.map(c=>money(c)).join(" + ")}.
+        {item.books.baseEvidence==="split" ? " The amounts agree with the GSTR-2A rate split." : item.books.baseEvidence ? " Tax heads agree within tolerance." : " Tax treatment is unconfirmed."}
+      </p>}
       {crossMonth(item) && <p className="mb-2 text-[13px] font-medium text-[#15614f]">Linked to {periodLabel(item.g2b!.period!)} GSTR-2B · Booked in {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} Tally</p>}
       <div className="space-y-2 text-[13px] sm:hidden">
         {cols.map(([name,side])=><div key={name} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-stone-50 px-3 py-2">
@@ -484,7 +503,7 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
         const flags = [
           ({ crn: item.books || item.g2b?.laterBooking ? (item.g2b || item.g2a ? "Tally debit note · Supplier credit note" : "Tally debit note") : "Supplier credit note", dbn: "Supplier debit note", imp: "Import", isd: "ISD credit" } as Record<string, string>)[item.docType],
           item.flags.includes("rcm") ? "Reverse charge" : "",
-          item.flags.includes("amended") ? "Amended by supplier" : "",
+          item.flags.includes("amended") ? "Check amendment history" : "",
         ].filter(Boolean);
         return (
           <section className={`rounded-lg border-l-[3px] bg-[#fbfaf8] px-4 py-3 ${TONE_EDGE_COLOR[step.tone]}`}>
@@ -493,7 +512,7 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
               <span className="text-[13px] font-medium">{item.invoiceNo}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-[12.5px] text-[#3d3530]">
-              <p>{swap && other ? <>Tally {item.invoiceNo} agrees with GSTR-2B {other.invoiceNo} on date and taxable value, and the reverse also holds. Check both original invoices. The comparison below uses the recorded numbers.</> : other ? <>Same GSTIN, date and taxable value. Compare the original with {candidate?.books ? "Tally" : "GSTR-2B"} <strong>{other.invoiceNo}</strong> ({money(taxOf(other))} GST) before editing or booking. These records are still separate.</> : whyShort(item)}{flags.length ? <span className="text-[#6b6157]"> ({flags.join(", ")})</span> : null}</p>
+              <p>{swap && other ? <>Tally {item.invoiceNo} agrees with GSTR-2B {other.invoiceNo} on date and taxable value, and the reverse also holds. Check both original invoices. The comparison below uses the recorded numbers.</> : other ? <>{candidate?.gstin!==item.gstin ? "GSTIN differs. Verify the supplier on both originals." : item.docType==="crn" ? "Similar amounts on another note. Check the original adjustment and date." : "Same GSTIN, date and taxable value."} Compare the original with {candidate?.books ? "Tally" : "GSTR-2B"} <strong>{other.invoiceNo}</strong> ({money(taxOf(other))} GST) before editing or booking. These records are still separate.</> : whyShort(item)}{flags.length ? <span className="text-[#6b6157]"> ({flags.join(", ")})</span> : null}</p>
 
             </div>
           </section>
@@ -535,7 +554,7 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
   const context = crossMonth(i) ? "Tally "+periodLabel(a!.period!)+" · 2B "+periodLabel(i.g2b!.period!)
     : isDateOnly(i) ? "2B "+fmtDate(i.g2b?.invoiceDate)
     : i.matchType==="fuzzy" ? "Approximate link" : "";
-  const issue = taxableDiff(i) ? "Taxable value "+deltaText(delta(a!.tax.taxable,i.g2b!.tax.taxable)) : status;
+  const issue = candidate && candidate.gstin!==i.gstin ? "Check GSTIN" : taxableDiff(i) ? "Taxable value "+deltaText(delta(a!.tax.taxable,i.g2b!.tax.taxable)) : status;
   const review = i.decision && i.decision.decision!=="reopen" ? decisionName(i) : null;
   const source = i.g2b ? "2B" : i.g2a ? "2A" : "Portal";
   return <button type="button" onClick={open}
@@ -690,7 +709,7 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
             <span className="text-[13px] text-[#1a1a1a]">{item.invoiceNo}</span>
           {item.books && <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-600">
         <span>Booked in Tally · {bookingDate(item.books)}</span>
-        {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified · imported as ₹0</strong>}
+        {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
       </div>}
       {crossMonth(item) && <span className="ml-2 text-xs text-[#15614f]">Tally {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} · 2B {periodLabel(item.g2b!.period!)}</span>}
             {isTestEntry(item) && <span className="ml-2"><Pill tone="warn">Test entry</Pill></span>}
@@ -815,7 +834,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   const issues = useMemo(()=>{
     const rows = [...(run?.items ?? []),...(run?.relatedItems ?? [])];
     const hints=possibleReferences(run?.items ?? []);
-    return new Map(rows.map(i=>[i,issueTypes(i,hints.has(i))]));
+    return new Map(rows.map(i=>[i,issueTypes(i,hints.get(i) ?? false)]));
   },[run]);
   const [panel,setPanel] = useState<"filters"|"summary"|null>(null);
   if (!run) return <NoRun onRun={onRun}/>;

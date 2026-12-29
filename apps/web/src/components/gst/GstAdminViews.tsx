@@ -6,14 +6,15 @@ import { documentBreakdown } from "./gst-figures";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plug } from "lucide-react";
 import { ago, gstCall, inr, periodLabel, type GstRun, type GstScopeInput } from "@/lib/gst-client";
-import { isDecided, riskOf, SupplierPanel } from "./GstViews";
+import { supplierActions } from "./invoice-review";
+import { riskOf, SupplierPanel } from "./GstViews";
 import { ACTIONS_ENABLED, Alert, btn, btnPrimary, Empty, inputCls, Panel, Pill, td, th } from "./gst-ui";
 
 // The engine marks a supplier "non-filer" when even one invoice is unreported, which is wrong for a
 // supplier with most invoices matched. Show what the numbers actually say instead.
 function matchStatus(invoices: number, open: number, kind: "normal" | "shift" | "notInTally" | "noGst" = "normal"): { label: string; tone: "ok" | "warn" | "bad" | "info" | "stone" } {
   if (kind === "shift") return {label:"Booked in another month",tone:"info"};
-  if (open === 0) return { label: "No open differences", tone: "ok" };
+  if (open === 0) return { label: "No pending review", tone: "ok" };
   // Nothing to match against: every invoice is missing from Tally, or the Tally vouchers carry no GST.
   if (kind === "notInTally") return { label: "Portal only", tone: "info" };
   if (kind === "noGst") return { label: "No GST in Tally", tone: "stone" };
@@ -61,7 +62,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
     return ()=>onCount(null);
   },[onCount,waiting,directory.rows.length]);
   const ranked = useMemo(()=>directory.rows.map(row=>{
-    const open = row.items.filter(i => i.bucket !== "matched" && !isDecided(i));
+    const open = supplierActions(row.items,directory.periods);
     const claimed = documentBreakdown(row.books,"books").total / 100;
     const kind = !row.books.length ? row.items.some(i=>i.books || i.g2b?.laterBooking) ? "shift" : "notInTally"
       : row.books.every(i=>!i.books?.tax.total) ? "noGst" : "normal";
@@ -134,7 +135,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
         <div className="overflow-x-auto">
         <table className="w-full min-w-[820px] border-collapse text-left">
           <thead>
-            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Records</th><th className={`${th} text-right`}>Need action</th><th className={`${th} text-right`}>Tally GST after notes</th><th className={`${th} text-right`}>GST to check</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
+            <tr><th className={th}>Supplier</th><th className={`${th} text-right`}>Records</th><th className={`${th} text-right`}>Needs review</th><th className={`${th} text-right`}>Tally GST after notes</th><th className={`${th} text-right`}>GST to check</th><th className={th}>Matching</th>{showStatus && <th className={th}>GST registration</th>}</tr>
           </thead>
           <tbody>
             {suppliers.map((s) => {

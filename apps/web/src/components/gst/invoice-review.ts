@@ -13,7 +13,12 @@ function gst(side: GstSide) {
 }
 
 export function uncertainBase(side: GstSide) {
-  return !!side && ((side.tax.taxable===0 && gst(side)!==0) || (!!side.raw?.baseReview && !side.baseEvidence));
+  if (!side || side.baseEvidence) return false;
+  const raw = side.raw;
+  if (raw?.taxableValueVerified===false || raw?.baseReview) return true;
+  // Legacy imports could omit non-GST purchases and report all monetary fields as zero.
+  return side.tax.taxable===0 && (gst(side)!==0 ||
+    (raw?.taxableValueVerified!==true && (raw?.grandTotal===0 || !!raw?.partyAmount)));
 }
 
 export function reviewQueue(i: GstItem) {
@@ -58,7 +63,7 @@ export function possibleReferences(items: GstItem[]) {
         x.invoiceDate===y.invoiceDate && x.invoiceNo!==y.invoiceNo &&
         x.tax.taxable && y.tax.taxable && gst(y) && !uncertainBase(x);
       if(!identity && !note && !invoice) continue;
-      if((["taxable","cgst","sgst","igst","cess"] as const).some(k=>Math.abs(Math.round(x.tax[k]*100)-Math.round(y.tax[k]*100))>100)) continue;
+      if((["taxable","cgst","sgst","igst","cess"] as const).some(k=>exceedsTolerance(a,x.tax[k],y.tax[k]))) continue;
       candidates.set(a,[...(candidates.get(a)??[]),b]);
       candidates.set(b,[...(candidates.get(b)??[]),a]);
     }
@@ -74,8 +79,8 @@ export function possibleReferences(items: GstItem[]) {
     const candidates = pairs.filter(j=>{
       const b=j.g2b!;
       return i.gstin===j.gstin && a.invoiceDate===b.invoiceDate &&
-        Math.round(a.tax.taxable*100)===Math.round(b.tax.taxable*100) && Math.abs(gst(a)-gst(b))<=100 &&
-        (["cgst","sgst","igst","cess"] as const).every(k=>Math.abs(Math.round(a.tax[k]*100)-Math.round(b.tax[k]*100))<=100);
+        Math.round(a.tax.taxable*100)===Math.round(b.tax.taxable*100) && !exceedsTolerance(i,gst(a)/100,gst(b)/100) &&
+        (["cgst","sgst","igst","cess"] as const).every(k=>!exceedsTolerance(i,a.tax[k],b.tax[k]));
     });
     if (candidates.length===1 && candidates[0]!==i && candidates[0].g2b?.invoiceNo) unique.set(i,candidates[0]);
   }
@@ -85,6 +90,18 @@ export function possibleReferences(items: GstItem[]) {
 
 export function needsReview(i:GstItem) {
   return ["check","timing","rcm"].includes(reviewQueue(i));
+}
+
+// A supplier can appear in both the booking and reporting months.
+// Only the assigned month owns a review action.
+export function supplierActions(items:GstItem[], periods:string[]) {
+  return items.filter(i=>periods.includes(i.period) && needsReview(i));
+}
+
+export function exceedsTolerance(item:GstItem, a:number, b:number) {
+  const {amount,percent}=item.tolerance ?? {amount:1,percent:0};
+  const gap=Math.abs(Math.round(a*100)-Math.round(b*100));
+  return gap>Math.max(amount*100, Math.max(Math.abs(a),Math.abs(b))*percent);
 }
 
 export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
@@ -99,16 +116,15 @@ export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
   if (a?.relatedNotes?.length) types.push("Credit / debit notes");
   if (i.bucket==="booksOnly" && a && !gst(a)) types.push("No GST recorded");
   if (i.bucket==="portalOnly" && !a && !possible && !i.g2b?.skippedBooking) types.push("No Tally link");
-  if ((i.bucket==="booksOnly" && !possible) || i.bucket==="rule37A") types.push("Missing in GSTR-2B");
+  if ((i.bucket==="booksOnly" && !possible && !!gst(a)) || i.bucket==="rule37A") types.push("Missing in GSTR-2B");
   if (i.g2a && !i.g2b) types.push("GSTR-2A only");
   if (uncertainBase(a)) types.push("Unverified taxable base");
   if (a && b) {
     if (a.invoiceDate && b.invoiceDate && a.invoiceDate!==b.invoiceDate) types.push("Date mismatch");
     if (a.period && b.period && a.period!==b.period) types.push("Different month");
     const unknown=uncertainBase(a);
-    const limit=i.bucket==="valueDiff" && i.matchType!=="fuzzy" && !a.relatedNotes?.length ? 0 : 100;
     if ((["taxable","cgst","sgst","igst","cess"] as const).some(k=>
-      !(unknown && k==="taxable") && Math.abs(Math.round(a.tax[k]*100)-Math.round(b.tax[k]*100))>limit))
+      !(unknown && k==="taxable") && exceedsTolerance(i,a.tax[k],b.tax[k])))
       types.push("Amount mismatch");
   }
   if (i.bucket==="duplicate") types.push("Possible duplicate");
@@ -135,6 +151,11 @@ export function portalRates(side: GstSide) {
     return Number.isFinite(d?.rt) && Number.isFinite(d?.txval)
       ? [{rate:Number(d.rt),base:Number(d.txval)}] : [];
   });
+}
+
+export function rateSource(item:GstItem) {
+  if (portalRates(item.g2b).length) return {name:"GSTR-2B",side:item.g2b};
+  return {name:"GSTR-2A",side:item.g2a};
 }
 
 export function rateConflict(side:GstSide, lines:{ledger:string}[]) {

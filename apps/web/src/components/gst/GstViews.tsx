@@ -10,7 +10,7 @@ import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
-import { needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
+import { exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
@@ -32,7 +32,7 @@ export const isDecided = (item: GstItem) => ["accept", "reject"].includes(item.d
 const taxOf = (side: GstSide) => (side ? side.tax.cgst + side.tax.sgst + side.tax.igst + side.tax.cess : undefined);
 function taxableDiff(item: GstItem) {
   return item.bucket === "valueDiff" && !!item.books && !!item.g2b && !uncertainBase(item.books) &&
-    Math.abs(Math.round(item.books.tax.taxable * 100) - Math.round(item.g2b.tax.taxable * 100)) > 100;
+    exceedsTolerance(item,item.books.tax.taxable,item.g2b.tax.taxable);
 }
 function isDateOnly(item: GstItem) {
   const a = item.books, b = item.g2b;
@@ -76,7 +76,7 @@ function statusOf(item: GstItem) {
 
 function statusLead(item: GstItem) {
   if (item.bucket==="booksOnly" && item.docType==="crn") return "Tally has a purchase debit note. Check for a supplier credit note against the original invoice, including other periods and different reference numbers.";
-  if (item.bucket==="valueDiff" && uncertainBase(item.books)) return "Tally shows GST but the import has no verified taxable base. Check the expense split and GST rates in the voucher before changing amounts.";
+  if (item.bucket==="valueDiff" && uncertainBase(item.books)) return "Tally shows GST. The import could not confirm how much of the expense was taxable. Check the bill and expense split.";
   if (doubleTaxable(item)) return "The imported taxable value is about twice GSTR-2B. Compare the original Tally voucher with the invoice before changing either record.";
   if (taxableDiff(item)) return "The taxable amounts differ. Check the imported purchase amounts against the original vouchers before editing Tally.";
   if (isDateOnly(item)) return "The invoice dates differ. Compare both dates with the original invoice.";
@@ -119,6 +119,7 @@ function nextStep(item: GstItem): { label: string; tone: Tone } {
   if (item.books?.relatedNotes?.length) return {label:"Check debit note",tone:"warn"};
   if (item.bucket==="periodShift" && issueTypes(item).includes("Amount mismatch")) return {label:"Compare periods and values",tone:"warn"};
   if (item.matchType === "fuzzy") return { label: "Confirm invoice number", tone: "warn" };
+  if (item.bucket==="valueDiff" && uncertainBase(item.books)) return { label:"Verify taxable base",tone:"warn" };
   if (taxableDiff(item)) return { label: "Verify taxable value", tone: "warn" };
   if (isDateOnly(item)) return { label: "Verify invoice date", tone: "warn" };
   if (item.bucket === "matched") return { label: "Matched", tone: "ok" };
@@ -343,7 +344,8 @@ function CompareGrid({ item: original }: { item: GstItem }) {
   const item = original.g2b?.laterBooking ? {...original,books:original.g2b.laterBooking} : original;
   const portal = item.g2b ?? item.g2a;
   const base = item.books?.raw?.baseReview;
-  const rates = portalRates(item.g2a);
+  const rate = rateSource(item);
+  const rates = portalRates(rate.side);
   const portalName = item.g2b ? "GSTR-2B" : "GSTR-2A";
   const differs = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) >= 0.005;
   // 2A is only worth a column when it tells a different story from 2B.
@@ -366,11 +368,17 @@ function CompareGrid({ item: original }: { item: GstItem }) {
         <span>Booked in Tally · {bookingDate(item.books)}</span>
         {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
       </div>}
+      {item.books?.raw?.partyAmount!=null && <p className="mb-2 text-xs text-stone-700">
+        Tally party amount {money(item.books.raw.partyAmount)} (includes adjustments)
+      </p>}
+      {item.books && uncertainBase(item.books) && !taxOf(item.books) && <p className="mb-2 text-xs text-stone-700">
+        No GST recorded. Check the original voucher for the purchase amount and tax treatment.
+      </p>}
       {base && <div className="mb-2 space-y-1 text-xs text-stone-700">
         <p>{item.books?.baseEvidence ? "Tally base" : "Check Tally expenses"} · {[base.purchaseBase,...base.costs].filter(Boolean).map(c=>money(c)).join(" + ")}
-          {!item.books?.baseEvidence && portal && <> · If fully taxable, {deltaText(delta(base.candidate,portal.tax.taxable))} vs {portalName}</>}
+          {!item.books?.baseEvidence && portal && base.candidate>0 && <> · If fully taxable, {deltaText(delta(base.candidate,portal.tax.taxable))} vs {portalName}</>}
         </p>
-        {rates.length>0 && <p>GSTR-2A · {rates.map(r=>money(r.base)+" at "+r.rate+"%").join(" + ")}</p>}
+        {rates.length>0 && <p>{rate.name} · {rates.map(r=>money(r.base)+" at "+r.rate+"%").join(" + ")}</p>}
         {!item.books?.baseEvidence && <p>Confirm taxable charges and GST rates on the original invoice.</p>}
       </div>}
       {crossMonth(item) && <p className="mb-2 text-[13px] font-medium text-[#15614f]">Linked to {periodLabel(item.g2b!.period!)} GSTR-2B · Booked in {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} Tally</p>}
@@ -419,7 +427,7 @@ function CompareGrid({ item: original }: { item: GstItem }) {
         {rows.map((r, row) => {
           const base = item.books ? valueOf("Tally", item.books, r) : undefined;
           const other = portal ? r.get(portal) : undefined;
-          const gap = both && differs(base, other) ? (base as number) - (other as number) : 0;
+          const gap = base!==undefined && other!==undefined ? delta(base,other) : undefined;
           return (
             <div key={r.label} className={`grid ${r.total ? "border-t border-[#e0d8cc] bg-[#fbfaf8] font-semibold" : row % 2 ? "bg-[#fdfcfa]" : ""}`} style={grid}>
               <div className={`${cell} ${r.total ? "text-[#1a1a1a]" : "text-[#6b6157]"}`}>{r.label}</div>
@@ -428,7 +436,7 @@ function CompareGrid({ item: original }: { item: GstItem }) {
                 const diff = i > 0 && differs(base, value);
                 return <div key={name} className={`${cell} text-right ${diff ? "font-semibold text-[#1a1a1a]" : side ? "text-[#1a1a1a]" : "text-[#b5a99a]"}`}>{side && value===undefined ? "Unverified" : money(value)}</div>;
               })}
-              {both && <div className={`${cell} text-right ${gap ? "bg-[#fef2f2] font-semibold text-[#991b1b]" : "text-[#b5a99a]"}`}>{gap ? `${gap > 0 ? "+" : "−"}${money(Math.abs(gap))}` : "—"}</div>}
+              {both && <div className={`${cell} text-right ${gap ? "bg-[#fef2f2] font-semibold text-[#991b1b]" : "text-[#b5a99a]"}`}>{gap===undefined ? "—" : deltaText(gap)}</div>}
             </div>
           );
         })}
@@ -652,7 +660,9 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
 }) {
   const items = run.items.filter((i) => i.gstin === gstin);
   // Problems grouped by what to do; money at risk comes before credit not yet booked.
-  const stepGroups = Array.from(items.filter((i) => i.bucket !== "matched" && !isDecided(i)).reduce((m, i) => {
+  const actions = supplierActions(items,run.run.periods);
+  const context = items.filter(i=>i.bucket!=="matched" && !actions.includes(i));
+  const stepGroups = Array.from(actions.reduce((m, i) => {
     const st = nextStep(i);
     const cur = m.get(st.label) ?? { step: st, rows: [] as GstItem[], risk: 0, gain: 0 };
     cur.rows.push(i); cur.risk += riskOf(i); cur.gain += unclaimedOf(i);
@@ -682,7 +692,7 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
   const lead = stepGroups[0];
   const count = (n: number) => `${n} invoice${n === 1 ? "" : "s"}`;
   const verdict = !lead
-    ? { label: "Nothing to do", tone: "ok" as Tone, why: "No open differences for this supplier." }
+    ? { label: "No pending review", tone: "ok" as Tone, why: "No records need review in the selected period." }
     : stepGroups.length === 1
       ? { label: `${lead.step.label} (${count(lead.rows.length)})`, tone: lead.step.tone, why: statusLead(lead.rows[0]) || whyShort(lead.rows[0]) }
       : { label: `${lead.step.label} (${count(lead.rows.length)})`, tone: lead.step.tone,
@@ -693,10 +703,19 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
   // How this supplier stands, one line per status.
   const byStatus = Array.from(items.reduce((m, i) => {
     const k = statusOf(i);
-    const cur = m.get(k) ?? { label: k, tone: i.bucket === "matched" ? "ok" as Tone : nextStep(i).tone, count: 0, tally: 0, filed: 0, money: 0 };
-    cur.count += 1; cur.tally += documentTax(i,"books")/100; cur.filed += taxOf(i.g2b) ?? taxOf(i.g2a) ?? 0; cur.money += riskOf(i) + unclaimedOf(i);
+    const cur = m.get(k) ?? { label: k, tone: i.bucket === "matched" ? "ok" as Tone : nextStep(i).tone, count: 0, tally: 0, filed: 0, hasBooks:false, hasPortal:false, money: 0 };
+    cur.count += 1;
+    if (i.books && run.run.periods.includes(i.books.period ?? i.period)) {
+      cur.hasBooks=true;
+      cur.tally += documentTax(i,"books")/100;
+    }
+    if (i.g2b && run.run.periods.includes(i.g2b.period ?? i.period)) {
+      cur.hasPortal=true;
+      cur.filed += documentTax(i,"g2b")/100;
+    }
+    cur.money += riskOf(i) + unclaimedOf(i);
     return m.set(k, cur);
-  }, new Map<string, { label: string; tone: Tone; count: number; tally: number; filed: number; money: number }>()).values())
+  }, new Map<string, { label: string; tone: Tone; count: number; tally: number; filed: number; hasBooks:boolean; hasPortal:boolean; money: number }>()).values())
     .sort((a, b) => (a.label === "Matched" ? -1 : b.label === "Matched" ? 1 : b.money - a.money));
 
   const message = run.run.periods.length === 1 ? supplierMessage(name, run.run.periods[0], problems) : "";
@@ -718,7 +737,7 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
       </div>}
       {crossMonth(item) && <span className="ml-2 text-xs text-[#15614f]">Tally {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} · 2B {periodLabel(item.g2b!.period!)}</span>}
             {isTestEntry(item) && <span className="ml-2"><Pill tone="warn">Test entry</Pill></span>}
-            <span className="block text-[12px] text-[#6b6157]">{fmtDate(item.invoiceDate)} · <span className={TONE_TEXT[step.tone]}>{item.bucket === "matched" ? "Matched" : step.label}</span></span>
+            <span className="block text-[12px] text-[#6b6157]">{fmtDate(item.invoiceDate)} · <span className={TONE_TEXT[step.tone]}>{!run.run.periods.includes(item.period) ? "Review month " + periodLabel(item.period) : reviewQueue(item)==="hold" ? "On hold" : isDecided(item) ? "Reviewed" : item.bucket === "matched" ? "Matched" : step.label}</span></span>
           </span>
           <span className={`text-[13px] font-semibold tabular-nums ${riskOf(item) >= 1 ? "text-[#991b1b]" : "text-[#0369a1]"}`}>{amount >= 1 ? rs(amount) : ""}</span>
           <ChevronRight className={`h-3.5 w-3.5 text-[#b5a99a] transition-transform ${open ? "rotate-90" : ""}`} />
@@ -761,23 +780,29 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
       <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">{run.run.periods.length > 1 ? "All reconciled months" : periodLabel(run.run.periods[0])} · Linked records</h4>
       <div className="overflow-x-auto rounded-[10px] border border-[#ece6dc] text-[12.5px] tabular-nums">
         <div className="grid grid-cols-[minmax(0,1fr)_70px_110px_120px] bg-[#f7f4ef] px-3 py-2 text-[12px] font-semibold text-[#3d3530]">
-          <span>Status</span><span className="text-right">Invoices</span><span className="text-right">GST in Tally</span><span className="text-right">Filed by supplier</span>
+          <span>Status</span><span className="text-right">Records</span><span className="text-right">GST in Tally</span><span className="text-right">GST in 2B</span>
         </div>
         {byStatus.map((s) => (
           <div key={s.label} className="grid grid-cols-[minmax(0,1fr)_70px_110px_120px] border-t border-[#ece6dc] px-3 py-2">
             <span className={`font-medium ${TONE_TEXT[s.tone]}`}>{s.label}</span>
             <span className="text-right text-[#1a1a1a]">{s.count}</span>
-            <span className="text-right text-[#1a1a1a]">{s.tally ? short(s.tally) : "—"}</span>
-            <span className="text-right text-[#1a1a1a]">{s.filed ? short(s.filed) : "—"}</span>
+            <span className="text-right text-[#1a1a1a]">{s.hasBooks ? money(s.tally) : "—"}</span>
+            <span className="text-right text-[#1a1a1a]">{s.hasPortal ? money(s.filed) : "—"}</span>
           </div>
         ))}
       </div>
 
       {problems.length > 0 && (
         <>
-          <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">Invoices that need action <span className="font-normal text-[#6b6157]">({problems.length})</span></h4>
+          <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">Records that need review <span className="font-normal text-[#6b6157]">({problems.length})</span></h4>
           <ul className="divide-y divide-[#ece6dc] rounded-[10px] border border-[#ece6dc]">{problems.map(row)}</ul>
         </>
+      )}
+      {context.length > 0 && (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-sm">Other periods, on hold or reviewed ({context.length})</summary>
+          <ul className="divide-y divide-stone-200">{context.map(row)}</ul>
+        </details>
       )}
       {matched.length > 0 && (
         showMatched

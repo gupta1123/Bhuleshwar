@@ -55,7 +55,7 @@ export async function gstCall<T = Record<string, unknown>>(
     if (method === "GET" && path === "/api/gst/reconcile") {
       const res = await fetch("http://127.0.0.1:3028/saved", { cache: "no-store", credentials: "omit" });
       if (!res.ok) throw new Error("Local snapshot unavailable");
-      return { result: await res.json() } as T;
+      return withRunTolerance({result:await res.json()}) as T;
     }
     if (method === "GET" && path === "/api/gst/readiness") return { months: [] } as T;
     if (method === "GET" && path === "/api/gst/suppliers") return { suppliers: [] } as T;
@@ -73,7 +73,17 @@ export async function gstCall<T = Record<string, unknown>>(
   }
   const json = await response.json().catch(() => ({}));
   if (!response.ok) throw new GstApiError(String(json.error || "GST request failed."), response.status, json.code);
-  return json as T;
+  return withRunTolerance(json) as T;
+}
+
+// Carry the original matching rules with each record across month/supplier projections.
+function withRunTolerance<T>(payload:T) {
+  const result = (payload as {result?:GstRun})?.result;
+  const tolerance = result?.run?.settings?.tolerance;
+  if (tolerance && Array.isArray(result?.items)) {
+    for (const item of result.items) item.tolerance = tolerance;
+  }
+  return payload;
 }
 
 export const inr = (value: unknown) => {
@@ -135,12 +145,14 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { raw?: { voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
+export type GstSide = { raw?: { partyAmount?:number; taxableValueVerified?:boolean; grandTotal?:number|null; voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
   baseEvidence?: "split"|"rounding"; skippedBooking?: {period:string;voucherNumber:string;partyName:string};
   relatedNotes?: {number:string;period:string;gst:number}[]; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
 export type GstDecision = { decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
 
+type MatchTolerance = {amount:number;percent:number};
 export type GstItem = {
+  tolerance?:MatchTolerance;
   key: string; period: string; gstin: string; invoiceNo: string; invoiceDate: string; docType: string;
   bucket: string; flags: string[]; reason: string; matchType: string | null; atRisk: number;
   books: GstSide; g2b: GstSide; g2a: GstSide; decision: GstDecision;
@@ -151,7 +163,7 @@ export type GstSupplierRow = { gstin: string; name: string; invoices: number; ex
 export type GstRun = {
   relatedItems?: GstItem[];
   portalItems?: GstItem[];
-  run: { id: string; createdAt: string; gstin: string; periods: string[]; booksAsOf: string | null; dataVersions: Record<string, string>;
+  run: { settings?: { tolerance?: MatchTolerance }; id: string; createdAt: string; gstin: string; periods: string[]; booksAsOf: string | null; dataVersions: Record<string, string>;
     totals: {
       summary: Record<string, number | string>;
       movement: { resolved: number; opened: number; stillOpen: number; reopened: number; hasPrior: boolean };

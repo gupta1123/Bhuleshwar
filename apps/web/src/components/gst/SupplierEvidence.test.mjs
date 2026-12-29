@@ -1,4 +1,4 @@
-import {rateConflict} from "./invoice-review.ts";
+import {rateConflict,rateSource} from "./invoice-review.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
@@ -16,7 +16,7 @@ const sample={invoice:"1783",dateFrom:"2026-04-01",dateTo:"2026-12-23",entries:[
 function render(props={},result) {
   const exports={};
   const mocks={
-    "./invoice-review":{rateConflict},
+    "./invoice-review":{rateConflict,rateSource},
     "react":{...React,useState:(initial)=>React.useState(initial===undefined?result:initial)},
     "@/lib/gst-client":{isGstDemo:()=>false,inr:n=>"₹"+n,fmtDate:x=>x},
     "@/lib/api-client":{}, "./gst-ui":{btn:"button"}

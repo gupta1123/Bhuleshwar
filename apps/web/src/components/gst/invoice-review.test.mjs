@@ -1,6 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {portalRates,rateConflict,needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
+import {supplierActions,rateSource,portalRates,rateConflict,needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
+test("supplier review actions exclude other periods, holds and decisions",()=>{
+ const a={period:"2026-10",bucket:"periodShift"};
+ const b={...a,period:"2026-11"};
+ const items=[a,b,...["hold","accept","reject"].map(decision=>({...a,decision:{decision}}))];
+ assert.deepEqual(supplierActions(items,[a.period]),[a]);
+ assert.deepEqual(supplierActions(items,[b.period]),[b]);
+ assert.deepEqual(supplierActions(items,[a.period,b.period]),[a,b]);
+});
+test("unknown expense and GST tolerances are independent",()=>{
+ const books={...side(202),raw:{baseReview:{},partyAmount:8500}};
+ const i={bucket:"valueDiff",flags:[],books,g2b:side(202.38,8095)};
+ assert.deepEqual(issueTypes(i),["Unverified taxable base"]);
+ assert.ok(issueTypes({...i,tolerance:{amount:.25,percent:0}}).includes("Amount mismatch"));
+ assert.ok(!issueTypes({...i,tolerance:{amount:0,percent:1}}).includes("Amount mismatch"));
+ assert.equal(invoiceValue(i),-1);
+ const diesel={...side(0),raw:{taxableValueVerified:false,partyAmount:5600}};
+ assert.equal(uncertainBase(diesel),true);
+ assert.equal(uncertainBase({...diesel,baseEvidence:"split"}),false);
+ assert.equal(uncertainBase({...side(0),raw:{grandTotal:0}}),true);
+ assert.equal(uncertainBase({...side(0),raw:{taxableValueVerified:true,partyAmount:5600}}),false);
+ assert.deepEqual(issueTypes({...i,bucket:"booksOnly",books:diesel,g2b:null}),["No GST recorded","Unverified taxable base"]);
+ const g2a={raw:{itms:[{itm_det:{rt:5,txval:8095}}]}};
+ assert.equal(rateSource({...i,g2a}).name,"GSTR-2A");
+ assert.equal(rateSource({...i,g2a,g2b:g2a}).name,"GSTR-2B");
+});
 const side = (cgst,taxable=0)=>({tax:{cgst,sgst:cgst,igst:0,cess:0,taxable}});
 test("a zero import with GST is unverified and the GST difference remains measurable",()=>{
   const books=side(625);

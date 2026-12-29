@@ -82,6 +82,7 @@ const STATE_STYLE: Record<BatchRowState, string> = {
 export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload, onStarted, onReset }: BatchCasesProps) {
   const [adjustments, setAdjustments] = useState<BatchPlanAdjustments>({ undone: [], moves: {} });
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [staleCount,setStaleCount]=useState(0);
   const [rows, setRows] = useState<BatchRow[] | null>(null);
   const rowsRef = useRef<BatchRow[] | null>(null);
   const optionsRef = useRef<ComparisonOptions | null>(null);
@@ -195,20 +196,22 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
   // Follow every queued or running case until the worker finishes it.
   const tracking = rows?.some((row) => row.state === "queued" || row.state === "running") ?? false;
   useEffect(() => {
-    if (!tracking) return;
+    if (!tracking) {setStaleCount(0); return;}
     let cancelled = false;
     const tick = async () => {
       const active = (rowsRef.current ?? []).filter(
         (row) => row.caseId && (row.state === "queued" || row.state === "running")
       );
       if (!active.length) return;
+      let missing=0;
       for (let offset = 0; offset < active.length && !cancelled; offset += 50) {
         const chunk = active.slice(offset, offset + 50);
         const progress = await fetchCaseAnalysisProgress(chunk.map(row => row.caseId!)).catch(() => null);
-        if (!progress || cancelled) continue;
+        if (cancelled) return;
+        if (!progress) { missing+=chunk.length; continue; }
         for (const row of chunk) {
           const live = progress[row.caseId!];
-          if (!live) continue;
+          if (!live) { missing++; continue; }
           if (live.status === "queued" || live.status === "running") {
             patch(row.key, { state: live.status, progress: live.progress, stage: live.stage, queuePosition: live.queuePosition });
           } else if (live.status === "failed" || live.status === "cancelled") {
@@ -221,6 +224,7 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
           }
         }
       }
+      if(!cancelled) setStaleCount(missing);
     };
     let timer: number;
     const poll = async () => {
@@ -371,8 +375,11 @@ export function BatchCases({ uploads, accessCompanyId, disabled, onRemoveUpload,
         <p className="mt-0.5 text-[11px] text-[#8a7f72]">
           {stillUploading
             ? "Keep this page open until every case is uploaded. Analysis then carries on even if you leave."
-            : "Queued analyses continue if you leave. Open Case Register to follow them."}
+            : tracking ? "Queued analyses continue if you leave. Open Case Register to follow them." : needsYou ? "Check the cases below before leaving." : "Open a case to review the results."}
         </p>
+        {staleCount>0 && <p role="status" className="mt-2 text-xs text-amber-800">
+          Progress unavailable for {staleCount} {staleCount===1?"case":"cases"}. Showing the last update. Retrying automatically.
+        </p>}
         <div className="mt-3 flex flex-wrap gap-1" role="list" aria-label="Cases in this batch">
           {rows.map((row) => (
             <button

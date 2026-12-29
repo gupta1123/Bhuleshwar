@@ -80,15 +80,6 @@ function formatRelativeDate(dateString: string | null) {
   });
 }
 
-function calculateDaysRemaining(deletedAt: string | null) {
-  if (!deletedAt) return 30;
-  const deletedDate = new Date(deletedAt);
-  const expiryDate = new Date(deletedDate.getTime() + 30 * 24 * 60 * 60 * 1000);
-  const now = new Date();
-  const diffTime = Math.max(0, expiryDate.getTime() - now.getTime());
-  return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-}
-
 function toReadableCaseText(value: string) {
   return value
     .split(/(\/)/)
@@ -148,7 +139,7 @@ export function RecycleBinPage() {
   const [totalCount, setTotalCount] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
-  const [expiresWithin, setExpiresWithin] = useState("");
+  const [deletedDaysAgo, setExpiresWithin] = useState("");
   const selection = cases.filter(row => selected.includes(row.id));
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
   const [isMutating, setIsMutating] = useState(false);
@@ -172,7 +163,7 @@ export function RecycleBinPage() {
     setError(null);
 
     fetchCasePage({
-      scope: "deleted", expiresWithin,
+      scope: "deleted", deletedDaysAgo,
       limit: pageSize,
       page: currentPage,
       query: debouncedQuery,
@@ -196,7 +187,7 @@ export function RecycleBinPage() {
     return () => {
       controller.abort();
     };
-  }, [currentPage, debouncedQuery, pageSize, reloadKey, expiresWithin]);
+  }, [currentPage, debouncedQuery, pageSize, reloadKey, deletedDaysAgo]);
 
   async function handleConfirmAction() {
     if (!pendingAction || isMutating) return;
@@ -208,13 +199,15 @@ export function RecycleBinPage() {
       setError(null);
       setNotice(null);
 
+      let cleanupPending=false;
       const update = pendingAction.type === "restore" ? restoreCase : deleteCaseForever;
       for (const item of pendingAction.items) {
         if (epoch !== accessCacheEpoch()) { setPendingAction(null); return; }
-        await update(item.id);
+        const result=await update(item.id);
+        if(result.storageCleanupPending) cleanupPending=true;
         remaining.shift();
       }
-      setNotice(`${pendingAction.items.length} case(s) ${pendingAction.type === "restore" ? "restored" : "permanently deleted"}.`);
+      setNotice(cleanupPending ? "Cases deleted. File cleanup is pending and will retry when the recycle bin opens." : `${pendingAction.items.length} case(s) ${pendingAction.type === "restore" ? "restored" : "permanently deleted"}.`);
       setPendingAction(null);
     } catch (mutationError) {
       setPendingAction({...pendingAction, items:remaining});
@@ -242,12 +235,6 @@ export function RecycleBinPage() {
           <PageHeader
             title="Recycle Bin"
             subtitle="Manage and restore deleted cases"
-            badge={
-              <div className="flex items-center gap-1.5 rounded-lg border border-[#e6ded2] bg-[#fbfaf8] px-2.5 py-1 text-xs font-medium text-[#5b4b3d] shadow-sm">
-                <Trash2 className="h-3 w-3 text-[#8a7f72]" />
-                <span>Auto-cleans in 30 days</span>
-              </div>
-            }
             actions={
               <Link
                 href="/cases"
@@ -270,7 +257,7 @@ export function RecycleBinPage() {
               {query && (
                 <button
                   type="button"
-                  onClick={() => setQuery("")}
+                  onClick={() => {setQuery("");setExpiresWithin("");setCurrentPage(1);}}
                   className="text-[11px] font-semibold text-[#8a7f72] hover:text-[#111827]"
                 >
                   Clear
@@ -309,28 +296,28 @@ export function RecycleBinPage() {
                   <Trash2 className="h-5 w-5" />
                 </div>
                 <p className="text-sm font-semibold text-[#111827]">
-                  {debouncedQuery ? "No matching deleted cases found" : "Recycle bin is empty"}
+                  {debouncedQuery || deletedDaysAgo ? "No matching deleted cases found" : "Recycle bin is empty"}
                 </p>
                 <p className="mt-1 text-xs text-[#8a7f72]">
-                  {debouncedQuery
-                    ? "Try adjusting your search query."
+                  {debouncedQuery || deletedDaysAgo
+                    ? "Try adjusting your search or filters."
                     : "Cases moved to the recycle bin will appear here."}
                 </p>
-                {debouncedQuery && (
+                {(debouncedQuery || deletedDaysAgo) && (
                   <button
                     type="button"
-                    onClick={() => setQuery("")}
+                    onClick={() => {setQuery("");setExpiresWithin("");setCurrentPage(1);}}
                     className="mt-3 text-xs font-semibold text-[#2b1a10] hover:underline"
                   >
-                    Clear search
+                    Clear filters
                   </button>
                 )}
               </div>
             )}
 
             <div className="flex items-center gap-4 py-2 text-sm">
-              <label>Auto-deletes <select value={expiresWithin} onChange={e => {setExpiresWithin(e.target.value);setCurrentPage(1);}}>
-                <option value="">Any time</option><option value="1">Within one day</option><option value="7">Within 7 days</option><option value="14">Within 14 days</option>
+              <label>Deleted <select value={deletedDaysAgo} onChange={e => {setExpiresWithin(e.target.value);setCurrentPage(1);}}>
+                <option value="">Any time</option><option value="7">At least 7 days ago</option><option value="14">At least 14 days ago</option><option value="30">At least 30 days ago</option>
               </select></label>
               {selection.length > 0 && status === "ready" && <>
                 <button onClick={() => setPendingAction({type:"restore",items:selection})}>Restore selected ({selection.length})</button>
@@ -353,7 +340,7 @@ export function RecycleBinPage() {
                         Deleted On
                       </TableHead>
                       <TableHead className="h-10 px-3 text-xs font-semibold text-[#3d3530]">
-                        Expires In
+                        Age
                       </TableHead>
                       <TableHead className="h-10 pl-3 pr-0 text-right text-xs font-semibold text-[#3d3530]">
                         Actions
@@ -362,7 +349,7 @@ export function RecycleBinPage() {
                   </TableHeader>
                   <TableBody>
                     {cases.map((item) => {
-                      const daysRemaining = calculateDaysRemaining(item.deletedAt);
+                      const age = item.deletedAt ? Math.max(0, Math.floor((Date.now()-Date.parse(item.deletedAt))/86400000)) : null;
                       return (
                         <TableRow
                           key={item.id}
@@ -394,17 +381,11 @@ export function RecycleBinPage() {
                             {formatRelativeDate(item.deletedAt)}
                           </TableCell>
 
-                          {/* Expires In */}
+                          {/* Age */}
                           <TableCell className="px-3 py-2 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                                daysRemaining <= 5
-                                  ? "bg-[#fbf0ef] text-[#8c1d18] border-[#f2c7c4]"
-                                  : "bg-[#fef6e9] text-[#78350f] border-[#f9d8a7]"
-                              }`}
-                            >
+                            <span className="inline-flex items-center gap-1.5 text-xs text-stone-600">
                               <Clock className="h-3 w-3" />
-                              <span>{daysRemaining} {daysRemaining === 1 ? "day" : "days"}</span>
+                              {age==null ? "—" : age+" "+(age===1?"day":"days")}
                             </span>
                           </TableCell>
 

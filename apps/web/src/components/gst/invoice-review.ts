@@ -25,15 +25,32 @@ export function reviewQueue(i: GstItem) {
   if (i.bucket==="matched") return "matched";
   if (["accept","reject"].includes(i.decision?.decision ?? "")) return "done";
   if (i.decision?.decision==="hold") return "hold";
-  if (i.bucket==="periodShift") return "timing";
+  if (i.bucket==="periodShift") {
+    const other=i.books || i.g2b?.laterBooking;
+    if(other && issueTypes(i).some(t=>t!=="Different month")) return "check";
+    return "timing";
+  }
   if (i.bucket==="portalOnly" && (i.g2b ?? i.g2a)?.rcm) return "rcm";
   return "check";
 }
 
+export function extra2A(a:GstSide,b:GstSide) {
+  return !!a && (!b || a.invoiceNo!==b.invoiceNo || a.invoiceDate!==b.invoiceDate ||
+    a.period!==b.period || !!a.rcm!==!!b.rcm ||
+    (["taxable","cgst","sgst","igst","cess"] as const).some(k=>Math.round(a.tax[k]*100)!==Math.round(b.tax[k]*100)));
+}
+export function comparisonSides(i:GstItem,partner?:GstItem) {
+  return {books:i.books ?? i.g2b?.laterBooking ?? partner?.books ?? null,
+    portal:i.g2b ?? partner?.g2b ?? i.g2a ?? null};
+}
+export function legacyDuplicate(i:GstItem) {
+  return i.bucket==="duplicate" && !i.books?.duplicateBookings?.length;
+}
+
 // Paise, for ordering only. A one-sided document has no measured difference.
-export function gstMagnitude(i: GstItem, sort: string, copies = 1) {
-  const books = i.books ?? i.g2b?.laterBooking ?? null;
-  const portal = i.g2b ?? i.g2a;
+export function gstMagnitude(i: GstItem, sort: string, copies = 1,partner?:GstItem) {
+  const {books,portal}=comparisonSides(i,partner);
+  if(legacyDuplicate(i) && sort!=="portal") return -1;
   const a = gst(books)*copies, b = gst(portal);
   if (sort==="gap") return books && portal ? Math.abs(a-b) : -1;
   if (sort==="tally") return books ? Math.abs(a) : -1;
@@ -137,8 +154,10 @@ export function issueTypes(i:GstItem, possible:boolean|GstItem=false) {
 }
 
 // Saved document amount before deductions. Never substitute a missing taxable base.
-export function invoiceValue(i:GstItem) {
-  const side=i.books ?? i.g2b?.laterBooking ?? i.g2b ?? i.g2a;
+export function invoiceValue(i:GstItem,partner?:GstItem) {
+  if(legacyDuplicate(i)) return -1;
+  const {books,portal}=comparisonSides(i,partner);
+  const side=books ?? portal;
   return !side || uncertainBase(side) ? -1 : Math.abs(Math.round(side.tax.taxable*100)+gst(side));
 }
 
@@ -191,8 +210,7 @@ export function timingOnly(i:GstItem) {
     a.invoiceDate!==b.invoiceDate || !a.invoiceNo || a.invoiceNo!==b.invoiceNo ||
     !i.gstin || i.flags.length || b.itcAvailable!=="Y" || b.skippedBooking ||
     a.relatedNotes?.length || b.relatedNotes?.length || uncertainBase(a)) return false;
-  if(i.g2a && (i.g2a.invoiceDate!==b.invoiceDate || i.g2a.invoiceNo!==b.invoiceNo ||
-    (["taxable","cgst","sgst","igst","cess"] as const).some(k=>i.g2a!.tax[k]!==b.tax[k]))) return false;
+  if(extra2A(i.g2a,b)) return false;
   return issueTypes(i).every(type=>type==="Different month");
 }
 

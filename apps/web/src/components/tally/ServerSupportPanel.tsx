@@ -19,7 +19,7 @@ export function ServerSupportPanel({connectionId}:{connectionId:string}) {
        if([401,403,404,409].includes(response.status)){setData(null);return;}
        if(!response.ok)throw Error('Support status unavailable.');
        const next=await response.json() as Snapshot;
-       if(!closed)setData(next);
+       if(!closed)setData(Array.isArray(next?.datasets) && Array.isArray(next.history) ? next : null);
      }catch{if(!closed)setMessage('Could not refresh server support status.');}
      finally{if(!closed)timer=setTimeout(read,10000);}
    }

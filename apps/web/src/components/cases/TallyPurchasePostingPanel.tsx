@@ -2268,6 +2268,7 @@ export function TallyPurchasePostingPanel({
   } : null;
   const invoiceTaxKnown = Boolean(payload.source?.invoiceTaxAmount?.trim());
   const invoiceTotalKnown = Boolean(payload.source?.invoiceTotal?.trim());
+  const canCompareTotals = invoiceTotalKnown && !!calculation?.totalDifference?.trim();
   const invoiceCgstTdsKnown = Boolean(payload.source?.invoiceCgstTdsAmount?.trim());
   const invoiceSgstTdsKnown = Boolean(payload.source?.invoiceSgstTdsAmount?.trim());
   const invoiceIgstTdsKnown = Boolean(payload.source?.invoiceIgstTdsAmount?.trim());
@@ -2324,7 +2325,7 @@ export function TallyPurchasePostingPanel({
   const liveWithholdingTotal = Number(calculation?.totalWithholdingAmount || 0);
   const liveTotalDifference = Number(calculation?.totalDifference || 0) + liveTcsDelta;
   const forSettlement = isPurchaseSettlementDifference(review.roundPurchaseAndGst === true, liveCoreCalculation);
-  const differenceNeedsReview = !forSettlement && Math.abs(liveTotalDifference) > 0.001;
+  const differenceNeedsReview = canCompareTotals && !forSettlement && Math.abs(liveTotalDifference) > 0.001;
   const extractedCgst = payload.source?.lines.reduce((sum, line) => sum + Number(line.invoiceCgstAmount || 0), 0) ?? 0;
   const extractedSgst = payload.source?.lines.reduce((sum, line) => sum + Number(line.invoiceSgstAmount || 0), 0) ?? 0;
   const halfInvoiceGst = invoiceTaxKnown ? String(Number(payload.source?.invoiceTaxAmount) / 2) : null;
@@ -3075,9 +3076,9 @@ export function TallyPurchasePostingPanel({
                 <span className="font-semibold text-slate-700">Ledger reconciliation</span>
                 <span className="ml-auto text-slate-500">
                   Payable <strong className="text-slate-900">{money(String(liveCalculatedPayable))}</strong>
-                  {invoiceTotalKnown ? (
+                  {canCompareTotals ? (
                     <span className={`ml-2 font-semibold ${differenceNeedsReview ? "text-rose-600" : "text-emerald-700"}`}>
-                      Î” {money(String(liveTotalDifference))}
+                      Δ {money(String(liveTotalDifference))}
                     </span>
                   ) : null}
                 </span>
@@ -3330,8 +3331,8 @@ export function TallyPurchasePostingPanel({
                     </div>
                     <div>
                       <div className="text-[9px] uppercase tracking-wide text-[#8a7f72]">Difference</div>
-                      <div className={`mt-0.5 text-xs font-semibold ${invoiceTotalKnown && differenceNeedsReview ? "text-rose-700" : invoiceTotalKnown ? "text-emerald-700" : "text-[#8a7f72]"}`}>
-                        {invoiceTotalKnown ? money(String(liveTotalDifference)) : "—"}
+                      <div className={`mt-0.5 text-xs font-semibold ${canCompareTotals && differenceNeedsReview ? "text-rose-700" : canCompareTotals ? "text-emerald-700" : "text-[#8a7f72]"}`}>
+                        {canCompareTotals ? money(String(liveTotalDifference)) : "—"}
                       </div>
                     </div>
                     <div className="min-w-28">
@@ -3493,7 +3494,7 @@ export function TallyPurchasePostingPanel({
                 </div>
                 <div className="mt-4 ml-auto grid w-[62%] min-w-[520px] grid-cols-[minmax(120px,1fr)_180px_145px] items-center border-y border-[#9da5b2] py-1 font-bold">
                   <span className="row-span-3 text-center tabular-nums">{previewQuantityLabel}</span>
-                  <span className="text-right text-[10px] uppercase tracking-wide text-[#657186]">Supplier invoice total</span>
+                  <span className="text-right text-[10px] uppercase tracking-wide text-[#657186]">Calculated invoice total</span>
                   <span className="text-right tabular-nums">{tallyAmount(String(liveCalculatedInvoiceTotal))}</span>
                   <span className="text-right text-[10px] uppercase tracking-wide text-[#657186]">Less: TDS / withholding</span>
                   <span className="text-right tabular-nums">{tallyAmount(String(liveWithholdingTotal), { credit: true })}</span>
@@ -3505,9 +3506,9 @@ export function TallyPurchasePostingPanel({
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
             <span>Purchase number: {purchaseReference}</span>
-            <span className={`font-semibold ${differenceNeedsReview ? "text-rose-600" : "text-emerald-700"}`}>
-              Supplier invoice difference {money(String(liveTotalDifference))}
-              {forSettlement && <span className="ml-2 text-amber-800">For final settlement</span>}
+            <span className={`font-semibold ${!canCompareTotals ? "text-stone-600" : differenceNeedsReview ? "text-rose-600" : "text-emerald-700"}`}>
+              Supplier invoice difference {canCompareTotals ? money(String(liveTotalDifference)) : "unavailable"}
+              {canCompareTotals && forSettlement && <span className="ml-2 text-amber-800">For final settlement</span>}
             </span>
           </div>
         </div>

@@ -21,7 +21,7 @@ export function supplierDirectory(runs: GstRun[], month?: string) {
     const names = new Map(run.run.totals.suppliers.map(s => [s.gstin,s.name]));
     for (const item of run.items) {
       const inRange = (side: GstItem["books"]) => !!side && owners.get(side.period || item.period) === run.run.id;
-      const books = inRange(item.books);
+      const books = item.books?.duplicateBookings?.some(inRange) ?? inRange(item.books);
       const portal = inRange(item.g2b) || inRange(item.g2a);
       const gstin = item.gstin?.trim().toUpperCase();
       if (!gstin || (!books && !portal)) continue;

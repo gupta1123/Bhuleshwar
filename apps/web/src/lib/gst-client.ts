@@ -145,7 +145,7 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { raw?: { narration?: string; partyAmount?:number; taxableValueVerified?:boolean; grandTotal?:number|null; voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
+export type GstSide = { duplicateBookings?: NonNullable<GstSide>[]; raw?: { narration?: string; partyAmount?:number; taxableValueVerified?:boolean; grandTotal?:number|null; voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
   baseEvidence?: "split"|"rounding"; skippedBooking?: {period:string;voucherNumber:string;partyName:string};
   relatedNotes?: {number:string;period:string;gst:number}[]; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
 export type GstDecision = { pairedWith?:string; decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
@@ -163,13 +163,13 @@ export type GstSupplierRow = { gstin: string; name: string; invoices: number; ex
 
 export type GstRun = {
   relatedItems?: GstItem[];
-  portalItems?: GstItem[];
+  bookItems?: GstItem[]; portalItems?: GstItem[];
   run: { settings?: { tolerance?: MatchTolerance }; id: string; createdAt: string; gstin: string; periods: string[]; booksAsOf: string | null; dataVersions: Record<string, string>;
     totals: {
       summary: Record<string, number | string>;
       movement: { resolved: number; opened: number; stillOpen: number; reopened: number; hasPrior: boolean };
       buckets: { id: string; label: string; count: number }[];
-      filed: { period: string; declaredIn3B: number; perBooks: number; delta: number; reversedIn3B: number }[];
+      filed: { period: string; declaredIn3B: number | null; perBooks: number; delta: number | null; reversedIn3B: number | null; reportedNetIn3B?: number | null }[];
       suppliers: GstSupplierRow[];
     } };
   items: GstItem[];

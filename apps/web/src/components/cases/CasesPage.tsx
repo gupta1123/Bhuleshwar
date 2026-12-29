@@ -1,5 +1,6 @@
 "use client";
 
+import { tallyText } from "@/lib/purchase-display";
 import { canAccess } from "@autodealer/shared/lib/access";
 import { CaseVoucherQuickView } from "./CaseVoucherQuickView";
 import Link from "next/link";
@@ -146,6 +147,7 @@ const TALLY_OPTIONS = [
   { value: "all", label: "All Tally Status" },
   { value: "posted", label: "Posted in Tally" },
   { value: "not_posted", label: "Not Posted" },
+  { value: "pending", label: "Posting in progress" },
   { value: "check", label: "Needs Check" },
 ];
 
@@ -244,6 +246,7 @@ export function CasesPage() {
   const [pendingCase, setPendingCase] = useState<SavedCaseRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  const filtered = !!(debouncedSearchQuery || from || through || selectedApproval!=="all" || selectedTally!=="all" || selectedReconciliation!=="all");
   const cacheKey = useMemo(
     () => `${from}:${through}:${cacheEpoch}:${listRevision}:${snapshot?.member.user_id||'legacy'}:${snapshot?.organizationId||''}:${snapshot?.revision||0}:`+getCaseListCacheKey(debouncedSearchQuery, selectedApproval, `${selectedReconciliation}:tally:${selectedTally}`, currentPage, pageSize),
     [from, through, currentPage, debouncedSearchQuery, selectedApproval, selectedReconciliation, selectedTally, pageSize,cacheEpoch,listRevision,snapshot?.member.user_id,snapshot?.organizationId,snapshot?.revision]
@@ -285,7 +288,7 @@ export function CasesPage() {
       query: debouncedSearchQuery,
       approvalFilter: selectedApproval as "all" | "approved" | "pending" | "rejected",
       reconciliationFilter: selectedReconciliation as "all" | "clean" | "issues",
-      tallyFilter: selectedTally as "all" | "posted" | "not_posted" | "check",
+      tallyFilter: selectedTally as "all" | "posted" | "not_posted" | "pending" | "check",
       signal: controller.signal,
     })
       .then((payload) => {
@@ -514,14 +517,17 @@ export function CasesPage() {
             {status === "ready" && cases.length === 0 && (
               <div className="flex min-h-[300px] flex-col items-center justify-center py-12 text-center">
                 <p className="text-sm font-semibold text-[#111827]">
-                  {debouncedSearchQuery ? "No matching cases found" : "No cases yet"}
+                  {filtered ? "No matching cases found" : "No cases yet"}
                 </p>
                 <p className="mt-1 text-xs text-[#8a7f72]">
-                  {debouncedSearchQuery
+                  {filtered
                     ? "Try adjusting your search query or filters."
                     : "Add your first case to see it in the list."}
                 </p>
-                {!debouncedSearchQuery && (
+                {filtered ? <button className="mt-3 underline text-sm" onClick={()=>{
+                    setSearchQuery(""); setDebouncedSearchQuery(""); setFrom("");setThrough("");setSelectedApproval("all");
+                    setSelectedReconciliation("all");setSelectedTally("all");setCurrentPage(1);
+                  }}>Clear filters</button> : (
                   <Link
                     href="/workspace"
                     className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#2b1a10] px-3.5 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-[#3b271a]"
@@ -600,9 +606,9 @@ export function CasesPage() {
                             >
                               <span className={`h-1.5 w-1.5 rounded-full ${pill.dotColor}`} />
                               {progress[item.id]?.status === "running"
-                                ? `${progress[item.id].stage || "Analysing"} ? ${progress[item.id].progress}%`
+                                ? `${progress[item.id].stage || "Analysing"} · ${progress[item.id].progress}%`
                                 : progress[item.id]?.status === "queued"
-                                  ? `Queued${progress[item.id].queuePosition ? ` ? #${progress[item.id].queuePosition}` : ""}`
+                                  ? `Queued${progress[item.id].queuePosition ? ` · #${progress[item.id].queuePosition}` : ""}`
                                   : pill.label}
                             </span>
                           </TableCell>
@@ -622,19 +628,7 @@ export function CasesPage() {
 
                           {/* Tally posting */}
                           <TableCell className="px-3 py-2 text-xs font-normal whitespace-nowrap">
-                            {item.tallyPosting?.voucherNumber ? (
-                              item.tallyPosting.verificationStatus === "verified" ? (
-                                <span className="font-medium text-[#2d6a4f]">
-                                  Posted · #{item.tallyPosting.voucherNumber}
-                                </span>
-                              ) : (
-                                <span className="font-semibold text-[#8c1d18]" title="Created in Tally but the read-back check needs attention">
-                                  Check · #{item.tallyPosting.voucherNumber}
-                                </span>
-                              )
-                            ) : (
-                              <span className="text-[#a89d91]">Not posted</span>
-                            )}
+                            <span className={tallyText(item).cls}>{tallyText(item).text}</span>
                           </TableCell>
 
                           {/* Docs */}

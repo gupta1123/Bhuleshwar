@@ -168,3 +168,27 @@ test("Invoices offers Overview categories before any selection and avoids duplic
  issues.get(scope[0]).push("Reverse charge");
  assert.ok(ids().includes("status:Reverse charge"));
 });
+
+import {extra2A,comparisonSides} from "./invoice-review.ts";
+test("2A-only and divergent statements are visible, identical statements are collapsed",()=>{
+ const a={...side(2871.54,31906),invoiceNo:"31",period:"2026-11"};
+ assert.equal(extra2A(a,null),true);
+ assert.equal(extra2A(a,{...a}),false);
+ assert.equal(extra2A(null,a),false);
+ for(const change of [{invoiceNo:"36"},{period:"2026-10"},{rcm:true},side(2871.55,31906)])
+   assert.equal(extra2A(a,{...a,...change}),true);
+});
+test("paired filters and sorting use the displayed amounts from either entry",()=>{
+ const a={books:side(172973,1921920)}, b={g2b:side(172972.8,1921920)};
+ for (const [row,other] of [[a,b],[b,a]]){
+   assert.equal(gstMagnitude(row,"gap",1,other),40);
+   assert.equal(gstMagnitude(row,"portal",1,other),34594560);
+   assert.equal(comparisonSides(row,other).books,a.books);
+   assert.equal(invoiceValue(row,other),invoiceValue(a));
+ }
+});
+test("timing plus a material amount issue is a discrepancy with both filters",()=>{
+ const i={bucket:"periodShift",flags:[],books:{...side(855),period:"2026-10"},g2b:{...side(869.49,9661.01),period:"2026-11"}};
+ assert.equal(reviewQueue(i),"check");
+ assert.deepEqual(issueTypes(i).sort(),["Amount mismatch","Different month","Unverified taxable base"]);
+});

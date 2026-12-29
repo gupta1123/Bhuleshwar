@@ -20,6 +20,7 @@ import {
 import { AppShell } from "@/components/dashboard/AppShell";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { PurchasePostingDefaultsSettings } from "@/components/settings/PurchasePostingDefaultsSettings";
+import { useAccess } from "@/components/access/AccessProvider";
 import { apiFetch } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import {
@@ -201,17 +202,13 @@ function buildStateFromPayload(payload?: SettingsResponse) {
   return { docTypeEnabled, fieldEnabled };
 }
 
-function serializeSettings(docTypeEnabled: DocTypeEnabledState, fieldEnabled: FieldEnabledState) {
-  return JSON.stringify({
-    docTypeSettings: AVAILABLE_DOC_TYPES.map((docType) => [docType, docTypeEnabled[docType] ?? true]),
-    fieldSettings: AVAILABLE_DOC_TYPES.flatMap((docType) =>
-      getConfigurableFields(docType).map((fieldKey) => [
-        docType,
-        fieldKey,
-        fieldEnabled[docType]?.[fieldKey] ?? true,
-      ])
-    ),
-  });
+function signatures(docs: DocTypeEnabledState, fields: FieldEnabledState, groups: ComparisonFieldGroup[], accounting: PurchaseAccountingSettings) {
+  return {
+    documents: JSON.stringify(docs),
+    fields: JSON.stringify(fields),
+    groups: serializeComparisonGroups(groups),
+    accounting: serializePurchaseAccountingSettings(accounting),
+  };
 }
 
 function serializeComparisonGroups(groups: ComparisonFieldGroup[]) {
@@ -297,6 +294,12 @@ async function getResponseError(response: Response) {
 }
 
 export default function SettingsPage() {
+  const {loading,snapshot}=useAccess();
+  if (loading) return <AppShell><p role="status" className="p-6">Loading settings…</p></AppShell>;
+  return <SettingsForm key={JSON.stringify([snapshot?.organizationId,snapshot?.member.user_id])}/>;
+}
+
+function SettingsForm() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("documents");
   // Team & Access and Payment reminders tabs are hidden for now (no ?tab=team deep link either).
   const [selectedDocType, setSelectedDocType] = useState<string>(AVAILABLE_DOC_TYPES[0] ?? "");
@@ -312,7 +315,8 @@ export default function SettingsPage() {
   const [selectedGroupKey, setSelectedGroupKey] = useState(
     DEFAULT_COMPARISON_FIELD_GROUPS[0]?.groupKey ?? ""
   );
-  const [savedSignature, setSavedSignature] = useState("");
+  const [saved, setSaved] = useState<ReturnType<typeof signatures> | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [banner, setBanner] = useState<BannerState>(null);
@@ -344,17 +348,14 @@ export default function SettingsPage() {
         }
 
         const payload = (await response.json()) as SettingsResponse;
-        const hydratedState = buildStateFromPayload(payload);
-        let loadedAccountingSettings = DEFAULT_PURCHASE_ACCOUNTING_SETTINGS;
-        let accountingLoadError: string | null = null;
-        if (accountingResponse.ok) {
-          const accountingPayload = (await accountingResponse.json()) as PurchaseAccountingResponse;
-          loadedAccountingSettings = normalizePurchaseAccountingSettings(
-            accountingPayload.settings
-          );
-        } else {
-          accountingLoadError = await getResponseError(accountingResponse);
+        if (!Array.isArray(payload.fieldSettings) || !Array.isArray(payload.docTypeSettings)) {
+          throw new Error("Incomplete document settings.");
         }
+        const hydratedState = buildStateFromPayload(payload);
+        if (!accountingResponse.ok) throw new Error(await getResponseError(accountingResponse));
+        const accountingPayload = (await accountingResponse.json()) as PurchaseAccountingResponse;
+        if (!accountingPayload.settings) throw new Error("Missing purchase accounting settings.");
+        const loadedAccountingSettings = normalizePurchaseAccountingSettings(accountingPayload.settings);
 
         if (cancelled) {
           return;
@@ -365,39 +366,11 @@ export default function SettingsPage() {
         setComparisonGroups(loadedGroups);
         setPurchaseAccountingSettings(loadedAccountingSettings);
         setSelectedGroupKey(loadedGroups[0]?.groupKey ?? "");
-        setSavedSignature(
-          `${serializeSettings(hydratedState.docTypeEnabled, hydratedState.fieldEnabled)}:${serializeComparisonGroups(loadedGroups)}:${serializePurchaseAccountingSettings(loadedAccountingSettings)}`
-        );
-        if (accountingLoadError) {
-          setBanner({
-            tone: "error",
-            text: `${accountingLoadError}. Purchase accounting rules are shown with safe defaults.`,
-          });
-        }
+        setSaved(signatures(hydratedState.docTypeEnabled, hydratedState.fieldEnabled, loadedGroups, loadedAccountingSettings));
       } catch (error) {
-        const fallbackDocTypeState = createDefaultDocTypeState();
-        const fallbackFieldState = createDefaultFieldState();
-        const fallbackGroups = DEFAULT_COMPARISON_FIELD_GROUPS;
-
-        if (cancelled) {
-          return;
-        }
-
-        setDocTypeEnabled(fallbackDocTypeState);
-        setFieldEnabled(fallbackFieldState);
-        setComparisonGroups(fallbackGroups);
-        setPurchaseAccountingSettings(DEFAULT_PURCHASE_ACCOUNTING_SETTINGS);
-        setSelectedGroupKey(fallbackGroups[0]?.groupKey ?? "");
-        setSavedSignature(
-          `${serializeSettings(fallbackDocTypeState, fallbackFieldState)}:${serializeComparisonGroups(fallbackGroups)}:${serializePurchaseAccountingSettings(DEFAULT_PURCHASE_ACCOUNTING_SETTINGS)}`
-        );
-        setBanner({
-          tone: "error",
-          text:
-            error instanceof Error
-              ? `${error.message}. Showing default settings.`
-              : "Could not load saved settings. Showing default settings.",
-        });
+        if (cancelled) return;
+        setSaved(null);
+        setBanner({tone:"error", text: error instanceof Error ? error.message : "Could not load settings."});
       } finally {
         if (!cancelled) {
           setLoading(false);
@@ -410,10 +383,10 @@ export default function SettingsPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadAttempt]);
 
-  const currentSignature = `${serializeSettings(docTypeEnabled, fieldEnabled)}:${serializeComparisonGroups(comparisonGroups)}:${serializePurchaseAccountingSettings(purchaseAccountingSettings)}`;
-  const hasUnsavedChanges = savedSignature !== currentSignature;
+  const current = signatures(docTypeEnabled, fieldEnabled, comparisonGroups, purchaseAccountingSettings);
+  const hasUnsavedChanges = saved && (Object.keys(current) as Array<keyof typeof current>).some(key=>saved[key]!==current[key]);
 
   const selectedDocTypeEnabled = docTypeEnabled[selectedDocType] ?? true;
   const selectedFields = getConfigurableFields(selectedDocType);
@@ -594,6 +567,7 @@ export default function SettingsPage() {
   }
 
   async function handleSave() {
+    if (!saved || loading || saving || !hasUnsavedChanges) return;
     try {
       setSaving(true);
       setBanner(null);
@@ -611,57 +585,51 @@ export default function SettingsPage() {
         }))
       );
 
-      const [docTypeResponse, fieldResponse, groupResponse, accountingResponse] = await Promise.all([
-        apiFetch("/api/settings/doctype", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ settings: docTypeSettingsPayload }),
+      const next = {...saved};
+      const failures: string[] = [];
+      async function update(key: keyof typeof next, label: string, write: () => Promise<string>) {
+        if (next[key] === current[key]) return;
+        try {
+          next[key] = await write();
+        } catch (error) {
+          failures.push(label + " — " + (error instanceof Error ? error.message : "Save failed"));
+        }
+      }
+      async function writeSettings(path: string, settings: unknown, method = "POST") {
+        const response = await apiFetch("/api/settings/" + path, {
+          method, headers: {"Content-Type":"application/json"}, body:JSON.stringify({settings}),
+        });
+        if (!response.ok) throw new Error(await getResponseError(response));
+        const data = await response.json();
+        if (data.success !== true) throw new Error("Save was not confirmed.");
+        return data;
+      }
+      await Promise.all([
+        update("documents","Documents",async()=>{
+          await writeSettings("doctype", docTypeSettingsPayload);
+          return current.documents;
         }),
-        apiFetch("/api/settings/field", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ settings: fieldSettingsPayload }),
+        update("fields","Fields",async()=>{
+          await writeSettings("field", fieldSettingsPayload);
+          return current.fields;
         }),
-        saveComparisonGroups(
-          comparisonGroups.map((group, index) => ({
-            ...group,
-            sortOrder: (index + 1) * 10,
-          }))
-        ),
-        apiFetch("/api/settings/purchase-accounting", {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ settings: purchaseAccountingSettings }),
+        update("groups","Comparison groups",async()=>{
+          const result = await saveComparisonGroups(comparisonGroups.map((group,index)=>({...group,sortOrder:(index+1)*10})));
+          if (!result.success || !Array.isArray(result.groups)) throw new Error("Save was not confirmed.");
+          const groups = sanitizeComparisonGroups(result.groups);
+          setComparisonGroups(groups);
+          return serializeComparisonGroups(groups);
+        }),
+        update("accounting","Purchase accounting",async()=>{
+          const result = await writeSettings("purchase-accounting", purchaseAccountingSettings, "PUT");
+          if (!result.settings) throw new Error("Missing saved rules.");
+          const rules = normalizePurchaseAccountingSettings(result.settings);
+          setPurchaseAccountingSettings(rules);
+          return serializePurchaseAccountingSettings(rules);
         }),
       ]);
-
-      if (!docTypeResponse.ok) {
-        throw new Error(await getResponseError(docTypeResponse));
-      }
-
-      if (!fieldResponse.ok) {
-        throw new Error(await getResponseError(fieldResponse));
-      }
-
-      if (!groupResponse.success) {
-        throw new Error("Failed to save comparison groups.");
-      }
-
-      if (!accountingResponse.ok) {
-        throw new Error(await getResponseError(accountingResponse));
-      }
-
-      const accountingPayload = (await accountingResponse.json()) as PurchaseAccountingResponse;
-      const savedAccountingSettings = normalizePurchaseAccountingSettings(
-        accountingPayload.settings ?? purchaseAccountingSettings
-      );
-
+      setSaved(next);
+      if (next.documents === current.documents && next.fields === current.fields)
       setPacketFieldConfiguration(
         buildPacketFieldConfiguration({
           docTypeSettings: docTypeSettingsPayload.map((setting) => ({
@@ -676,11 +644,10 @@ export default function SettingsPage() {
         })
       );
 
-      const savedGroups = sanitizeComparisonGroups(groupResponse.groups);
-      setComparisonGroups(savedGroups);
-      setPurchaseAccountingSettings(savedAccountingSettings);
-      const nextSignature = `${serializeSettings(docTypeEnabled, fieldEnabled)}:${serializeComparisonGroups(savedGroups)}:${serializePurchaseAccountingSettings(savedAccountingSettings)}`;
-      setSavedSignature(nextSignature);
+      if (failures.length) {
+        setBanner({tone:"error",text:"Unconfirmed changes — " + failures.join(" · ") + ". Save again to retry only outstanding changes."});
+        return;
+      }
       setBanner({
         tone: "success",
         text: "Settings saved. New reviews will use these document, comparison, and purchase accounting rules.",
@@ -713,7 +680,7 @@ export default function SettingsPage() {
                 <div className="flex items-center gap-2">
                   <Button
                     className="h-8 rounded-lg border border-[#ded8d0] bg-[#fbfaf8] px-3 text-xs font-medium text-[#3d3530] shadow-sm transition hover:bg-[#ede6d9]"
-                    disabled={loading || saving}
+                    disabled={loading || saving || !saved}
                     onClick={handleResetDefaults}
                     type="button"
                     variant="ghost"
@@ -794,7 +761,13 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          <div>
+          {loading ? <p role="status">Loading settings…</p> : !saved ? (
+            <div role="alert">
+              <p className="mb-3 text-sm">Settings unavailable. Reload before editing.</p>
+              <Button onClick={()=>setLoadAttempt(n=>n+1)}>Retry loading settings</Button>
+            </div>
+          ) : (
+          <div inert={saving}>
             <div className="flex flex-col gap-5 md:flex-row md:items-start">
               {activeTab === "reminders" ? <PaymentReminderSettings /> : activeTab === "team" ? <TeamAccessPanel/> : activeTab === "documents" ? (
                 <>
@@ -1476,7 +1449,7 @@ export default function SettingsPage() {
                 </main>
               ) : null}
             </div>
-          </div>
+          </div>)}
         </div>
       </div>
     </AppShell>

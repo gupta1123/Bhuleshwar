@@ -1,7 +1,7 @@
 import {relatedReports} from "./invoice-review.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {documentBreakdown, sourceFigures, monthlyItems} from "./gst-figures.ts";
+import {documentBreakdown, sourceFigures, monthlyItems, supplierTax} from "./gst-figures.ts";
 
 function item(docType, igst, extra = {}) {
   const side = {tax:{igst}, ...extra};
@@ -28,7 +28,14 @@ test("portal month is independent of booking month and missing 3B is not zero", 
   assert.equal(result.portal.total,4000);
   assert.equal(result.return3B,null);
   run.run.totals.filed.push({period:"2026-11",declaredIn3B:45.11,reversedIn3B:4.12});
+  assert.equal(sourceFigures(run).return3B,null);
+  assert.match(sourceFigures(run).returnIssue,/older result/);
+  run.run.totals.filed[0].reportedNetIn3B=41;
+  assert.match(sourceFigures(run).returnIssue,/differs/);
+  run.run.totals.filed[0].reportedNetIn3B=40.99;
   assert.equal(sourceFigures(run).return3B.net,4099);
+  run.run.totals.filed[0].reversedIn3B=null;
+  assert.equal(sourceFigures(run).return3B,null);
 });
 
 test("a cross-year booking has one review owner and a separate reporting link",()=>{
@@ -50,4 +57,14 @@ test("context outside the run keeps its assigned review month",()=>{
     assert.deepEqual(monthlyItems([row],["2026-10"]),[row]);
     assert.deepEqual(monthlyItems([row],[period]),[]);
   }
+});
+
+test("duplicate vouchers use actual amounts and booking months, older results require recalculation",()=>{
+  const row={...item("inv",100),bucket:"duplicate"};
+  assert.equal(documentBreakdown([row],"books").incomplete,true);
+  assert.equal(supplierTax(row,["2026-10"]),null);
+  row.books.duplicateBookings=[item("inv",100,{period:"2026-10"}).books,item("inv",120,{period:"2026-11"}).books];
+  assert.equal(documentBreakdown([row],"books").total,22000);
+  assert.equal(supplierTax(row,["2026-10"]),10000);
+  assert.equal(documentBreakdown([row],"books",["2026-11"]).total,12000);
 });

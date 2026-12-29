@@ -250,6 +250,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
     setError("");
     const extra = refreshBooks && canReadNext && readNext;
     const total = Number(extra) + chosen.length * (operation === "import" ? 4 : refreshBooks ? 1 : 0) + 1;
+    const failedReturns:string[]=[];
     let done = 0;
     const step = (message: string) => { setBusy(message); setPct(Math.round((done / total) * 100)); };
     try {
@@ -270,6 +271,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
             } catch (e) {
               // 2A and 3B only add detail; 2B is required for the match.
               if (returnType === "gstr2b") throw e;
+              failedReturns.push(SOURCE_LABEL[returnType]);
             }
           }
           done += 1;
@@ -291,6 +293,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
           : `Still missing: ${gaps}.`);
       }
       await loadSaved(scope);
+      if(failedReturns.length) setError("Matched with partial data. Could not import "+failedReturns.join(", ")+". Retry with Complete import.");
       setBucket("needs");
       setTab("Overview");
       setSetupOpen(false);
@@ -341,7 +344,13 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
     setPeriods([p]); setBucket(status(p)==="Reviewed"?"all":status(p)==="On hold"?"hold":"needs"); setReviewQuery(""); setError("");
   };
   const state = status(period);
-  const complete = SOURCES.every(k=>!!month?.[k]);
+  const missingSources = SOURCES.filter(k=>!month?.[k]);
+  const complete = !missingSources.length;
+  const staleSources = view && !snapshot ? SOURCES.filter(k=>{
+    const saved=month?.[k]?.fetchedAt;
+    const used=view.run.dataVersions?.[k+":"+period];
+    return saved && (!used || Date.parse(saved)!==Date.parse(used));
+  }) : [];
   const lastImport = Math.max(...SOURCES.map(k=>Date.parse(month?.[k]?.fetchedAt ?? "")));
   const showData = (next: typeof mode) => {
     if (!busy) setMode(next);
@@ -462,6 +471,10 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
               {dataTab && <MonthBar period={period} years={years} status={status} select={select} action={action} update={view && !complete && !busy ? openSetup : undefined}
                 loadedData={view && complete && !busy ? {timestamp:importTime(lastImport),onAction:showData} : undefined} busy={!!busy}
                 storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={isAvailable(period)}/>}
+              {dataTab && view && !busy && !snapshot && !error && (!complete || staleSources.length>0) && <Alert tone="warn">
+                {!complete && <>Missing sources · {missingSources.map(k=>SOURCE_LABEL[k]).join(", ")}. Complete the import. </>}
+                {staleSources.length>0 && <>Updated since matching · {staleSources.map(k=>SOURCE_LABEL[k]).join(", ")}. <button className="underline" onClick={()=>showData("recalculate")}>Recalculate from saved data</button></>}
+              </Alert>}
               {mode === "recalculate" ? (
                 <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
                   <DialogContent showClose={false} className="max-h-[85dvh] max-w-[420px] overflow-y-auto rounded-2xl border-stone-200 p-5">

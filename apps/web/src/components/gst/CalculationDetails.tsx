@@ -55,7 +55,7 @@ export function CalculationDetails({figures,run,onCross,wholeRun}:{
   const passed = linked.filter(i=>i.bucket==="matched").length;
   const period = run.run.periods.map(periodLabel).join(", ");
   const sources = [
-    {name:"Tally", description:"Purchases after debit notes", amount:books.total, data:books},
+    {name:"Tally", description:"Purchases after debit notes", amount:books.incomplete ? undefined : books.total, data:books},
     {name:"GSTR-2B", description:"Supplier GST after notes, excluding reverse charge", amount:portal.total, data:portal},
     {name:"GSTR-3B", description:"Input tax credit after reversals", amount:return3B?.net, data:null},
   ];
@@ -74,7 +74,7 @@ export function CalculationDetails({figures,run,onCross,wholeRun}:{
               <strong className="text-right">{amount===undefined ? "Incomplete" : rupees(amount)}</strong>
             </summary>
             <div className="mb-3 rounded-lg bg-[#faf9f6] px-3 py-2 sm:px-5">
-              {data ? <>
+              {data?.incomplete ? <p>Older duplicate bookings lack voucher amounts. Recalculate using saved data.</p> : data ? <>
                 {data.groups.filter(g=>!g.excluded).map(g=>
                   <div key={g.key} className={row}>
                     <button className={link} onClick={()=>setSelection({title:name+" · "+g.label+" · "+period,source:data.source,rows:g.rows})}>
@@ -98,8 +98,8 @@ export function CalculationDetails({figures,run,onCross,wholeRun}:{
                 <div className={row}><span>4A · Gross ITC</span><span>{rupees(return3B.gross)}</span></div>
                 <div className={row}><span>4B · Less reversals</span><span>{rupees(-return3B.reversed)}</span></div>
                 <div className={row+" border-t border-stone-200 font-semibold"}><span>4C · Net ITC</span><span>{rupees(return3B.net)}</span></div>
-                <p className="mt-2 text-xs text-stone-600">Calculated from saved return totals. GSTR-3B has no invoice list here.</p>
-              </> : <p>Saved GSTR-3B figures are incomplete for {period}.</p>}
+                <p className="mt-2 text-xs text-stone-600">Reported 4C agrees with 4A minus 4B. GSTR-3B has no invoice list here.</p>
+              </> : <p>{figures.returnIssue}</p>}
             </div>
           </details>)}
       </div>

@@ -34,3 +34,10 @@ test("source filters partition GSTINs for the selected months",()=>{
     assert.equal(supplierSource(d.rows[0]),period===oct?"books":period===nov?"portal":"both");
   }
 });
+
+test("a duplicate voucher in another booking month keeps its supplier visible",()=>{
+ const item={...row,books:{period:oct,duplicateBookings:[{period:oct},{period:nov}]},g2a:null,g2b:null};
+ const result=supplierDirectory([run("dup",[oct,nov],[item])],nov);
+ assert.equal(result.tally,1);
+ assert.equal(result.rows[0].items.length,1);
+});

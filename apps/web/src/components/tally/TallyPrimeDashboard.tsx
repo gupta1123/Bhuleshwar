@@ -14,6 +14,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import { useAccess } from "@/components/access/AccessProvider";
 import { apiFetch } from "@/lib/api-client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import { ServerSupportPanel } from "./ServerSupportPanel";
 import { TallyCompanyLinkingPanel } from "@/components/tally/TallyCompanyLinkingPanel";
 import { CaseConfirmDialog } from "@/components/cases/CaseConfirmDialog";
 
+import { useTallyConnections } from "./TallyStatusProvider";
 import { companyServerConnection, connectorMachineName } from "@/lib/tally-status-state";
 
 const DEFAULT_TALLY_URL = "http://localhost:9000";
@@ -303,7 +305,13 @@ interface TallyPrimeDashboardProps {
   initialView?: "home" | "connection";
 }
 
-export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboardProps) {
+export function TallyPrimeDashboard(props:TallyPrimeDashboardProps) {
+  const {loading,snapshot}=useAccess();
+  if (loading) return <p role="status">Checking connection…</p>;
+  return <ConnectionDashboard key={JSON.stringify([snapshot?.organizationId,snapshot?.member.user_id])} {...props}/>;
+}
+
+function ConnectionDashboard({ initialView = "home" }: TallyPrimeDashboardProps) {
   const router = useRouter();
   const [view, setView] = useState<"home" | "connection">(initialView);
   const [connections, setConnections] = useState<TallyConnection[]>([]);
@@ -311,6 +319,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
   const [serverInstallationId, setServerInstallationId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
   const [loading, setLoading] = useState(true);
+  const [directoryFailed, setDirectoryFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectingOthers, setDisconnectingOthers] = useState(false);
@@ -326,10 +335,22 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
   } | null>(null);
   const statusRefreshInFlight = useRef(false);
 
-  const selectedConnection = serverInstallationId ? companyServerConnection(connections, serverInstallationId) ?? null :
+  const observations = useTallyConnections();
+  const configured = serverInstallationId ? companyServerConnection(connections, serverInstallationId) ?? null :
     connections.find((connection) => connection.id === selectedId) ??
     connections[0] ??
     null;
+  // Configuration and support metadata may be cached. Only render live status
+  // from the same expiring observations as the sidebar and GST company picker.
+  const observation = observations?.find(row=>row.id===configured?.id);
+  const unknown = (configured ? !observation && !configured.revokedAt : directoryFailed);
+  const pendingLabel = loading || (observations===null && !directoryFailed) ? "Checking connection…" : "Status unavailable";
+  const selectedConnection = configured && observation ? {
+    ...configured, ...observation,
+    status: observation.bridgeConnected
+      ? observation.tallyReachable ? observation.companyLoaded ? "company_loaded" : "tally_reachable" : "bridge_connected"
+      : "waiting_for_bridge",
+  } : configured;
   const selectedConnectionId = selectedConnection?.id ?? "";
   const expectedMachineId =
     mounted && selectedConnectionId
@@ -360,8 +381,8 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
                 .trim()
                 .toLowerCase()),
       ) ?? null);
-  const statusTone = getStatusTone(selectedConnection);
-  const connectorActive = Boolean(selectedConnection?.bridgeConnected);
+  const statusTone = unknown ? "neutral" : getStatusTone(selectedConnection);
+  const connectorActive = !unknown && Boolean(selectedConnection?.bridgeConnected);
   // Disconnect is a pause: the same connection (settings, mappings, history) resumes later.
   const connectorPaused = Boolean(
     selectedConnection?.revokedAt && /disconnected|paused/i.test(selectedConnection.lastError || ""),
@@ -373,11 +394,11 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
     (connection) =>
       connection.bridgeConnected && connection.id !== selectedActiveConnectionId,
   ).length;
-  const tallyReachable = selectedConnection?.tallyReachable === true;
-  const companyLoaded = selectedConnection?.companyLoaded === true;
+  const tallyReachable = connectorActive && selectedConnection?.tallyReachable === true;
+  const companyLoaded = tallyReachable && selectedConnection?.companyLoaded === true;
   const companyDetail =
     selectedConnection?.lastCompanyName ||
-      selectedCompany?.companyName ||
+      (companyLoaded && selectedCompany?.companyName) ||
       (selectedConnection?.companyLoaded
         ? "Company loaded"
         : "Company not detected yet");
@@ -396,6 +417,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
 
       const payload = (await response.json()) as ConnectionsResponse;
       const nextConnections = payload.connections ?? [];
+      setDirectoryFailed(false);
       setConnections(nextConnections);
       const stored =
         typeof window !== "undefined"
@@ -429,6 +451,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
         setCompanies([]);
       }
     } catch (error) {
+      setDirectoryFailed(true);
       setMessage({
         tone: "error",
         text:
@@ -451,6 +474,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
         {
           method: "GET",
           cache: "no-store",
+          signal: AbortSignal.timeout(8000),
         },
       );
       if (response.status === 404) {
@@ -806,11 +830,26 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
             icon={<Server className="h-5.5 w-5.5" />}
             onClick={() => setView("connection")}
             status={
-              loading ? "Checking..." : getStatusLabel(selectedConnection)
+              loading || unknown ? pendingLabel : getStatusLabel(selectedConnection)
             }
             title="Tally Connection"
           />
         </div>
+      </div>
+    );
+  }
+
+  if (unknown || loading) {
+    return (
+      <div className="space-y-4">
+        <PageHeader title="Tally Connection" sticky={false} />
+        <section role="status" className="rounded-2xl border border-stone-200 bg-white p-6">
+          <h2 className="text-lg font-semibold">{pendingLabel}</h2>
+          {!loading && (observations!==null || directoryFailed) && <>
+            <p className="my-2 text-sm text-stone-600">{directoryFailed && message?.tone==="error" ? message.text : "We couldn’t verify the latest connector status. We’ll keep checking."}</p>
+            <Button type="button" onClick={()=>void loadConnections()}>Check again</Button>
+          </>}
+        </section>
       </div>
     );
   }
@@ -825,7 +864,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
           <img
             alt=""
             className="h-full w-full object-cover opacity-90 mix-blend-multiply"
-            src={selectedConnection?.companyLoaded ? "/images/tally/connection-ready.webp" : "/images/tally/connection-waiting.webp"}
+            src={companyLoaded ? "/images/tally/connection-ready.webp" : "/images/tally/connection-waiting.webp"}
           />
           <div className="absolute inset-0 bg-gradient-to-r from-white via-white/75 to-transparent" />
         </div>
@@ -973,7 +1012,7 @@ export function TallyPrimeDashboard({ initialView = "home" }: TallyPrimeDashboar
                   </div>
                   <div className="mt-1 max-w-3xl text-xs font-medium text-[#8a7f72]">
                     {!connectionBelongsToThisBrowser ? "Paired from another browser — status shown is live from the server. " : ""}
-                    {selectedCompany?.financialYear
+                    {companyLoaded && selectedCompany?.financialYear
                       ? formatCompanyOptionLabel(selectedCompany)
                       : companyDetail}
                   </div>

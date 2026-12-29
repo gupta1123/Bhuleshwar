@@ -175,8 +175,8 @@ export type FetchCasesOptions = {
   reconciliationFilter?: "all" | "clean" | "issues";
   createdFrom?: string;
   createdThrough?: string;
-  expiresWithin?: string;
-  tallyFilter?: "all" | "posted" | "not_posted" | "check";
+  deletedDaysAgo?: string;
+  tallyFilter?: "all" | "posted" | "not_posted" | "pending" | "check";
   signal?: AbortSignal;
 };
 
@@ -626,7 +626,7 @@ export async function fetchCasePage({
   statusFilter,
   approvalFilter,
   reconciliationFilter,
-  tallyFilter, createdFrom, createdThrough, expiresWithin,
+  tallyFilter, createdFrom, createdThrough, deletedDaysAgo,
   signal,
 }: FetchCasesOptions): Promise<RecentCasesResponse> {
   const query = new URLSearchParams();
@@ -634,7 +634,7 @@ export async function fetchCasePage({
   query.set("scope", scope);
   if (createdFrom) query.set("createdFrom", createdFrom);
   if (createdThrough) query.set("createdThrough", createdThrough);
-  if (expiresWithin) query.set("expiresWithin", expiresWithin);
+  if (deletedDaysAgo) query.set("deletedDaysAgo", deletedDaysAgo);
   if (cursor) {
     query.set("cursor", cursor);
   } else if (page && page > 0) {
@@ -688,9 +688,9 @@ async function mutateCase(
   init: RequestInit,
   fallback: string,
   path = `/api/cases/${caseId}`
-): Promise<{ case: SavedCaseRecord }> {
+): Promise<{ case: SavedCaseRecord; storageCleanupPending?: boolean }> {
   const response = await performApiFetch(path, init);
-  const { payload, rawText } = await readApiResponse<CreateCaseResponse>(response);
+  const { payload, rawText } = await readApiResponse<CreateCaseResponse & {storageCleanupPending?:boolean}>(response);
 
   if (!response.ok || !payload.case) {
     throw toApiRequestError(payload, fallback, {
@@ -699,7 +699,7 @@ async function mutateCase(
     });
   }
 
-  return { case: payload.case };
+  return { case: payload.case, storageCleanupPending: payload.storageCleanupPending };
 }
 
 export async function recycleCase(caseId: string) {

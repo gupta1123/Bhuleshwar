@@ -126,6 +126,7 @@ export async function fetchComparisonGroups() {
   }
 
   const payload = (await response.json()) as { groups?: unknown };
+  if (!Array.isArray(payload.groups)) throw new Error("Missing comparison groups.");
   return sanitizeComparisonGroups(payload.groups);
 }
 

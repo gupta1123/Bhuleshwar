@@ -47,8 +47,8 @@ const COUNTERS: Array<{
   },
   {
     key: "toPost",
-    label: "Ready to post",
-    hint: "Approved, not in Tally yet",
+    label: "Approved, unposted",
+    hint: "Check voucher readiness before posting",
     href: "/cases?approval=approved&tally=not_posted",
     filters: { approvalFilter: "approved", tallyFilter: "not_posted" },
     tone: "neutral",
@@ -66,7 +66,7 @@ const COUNTERS: Array<{
   {
     key: "check",
     label: "Tally check needed",
-    hint: "Created, but the read-back check needs attention",
+    hint: "Verify the voucher in Tally before retrying",
     href: "/cases?tally=check",
     filters: { tallyFilter: "check" },
     tone: "bad",
@@ -92,15 +92,7 @@ function approvalChip(status: string) {
   return { label: "Pending approval", cls: "bg-[#fef6e9] text-[#78350f] border-[#f9d8a7]", dot: "bg-[#b45309]" };
 }
 
-function tallyText(item: SavedCaseRecord) {
-  const posting = item.tallyPosting;
-  if (posting?.voucherNumber) {
-    return posting.verificationStatus === "verified"
-      ? { text: "Posted · #" + posting.voucherNumber, cls: "font-medium text-[#2d6a4f]" }
-      : { text: "Check · #" + posting.voucherNumber, cls: "font-semibold text-[#8c1d18]" };
-  }
-  return { text: "Not posted", cls: "text-[#a89d91]" };
-}
+import { tallyText } from "@/lib/purchase-display";
 
 function formatDate(dateStr: string) {
   try {

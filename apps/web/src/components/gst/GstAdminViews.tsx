@@ -66,10 +66,11 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
     const actions = supplierActions(row.items,directory.periods);
     const pairs=reviewPairs(actions);
     const open=actions.filter(i=>!i.g2b || !pairs.has(i));
-    const claimed = documentBreakdown(row.books,"books").total / 100;
+    const books = documentBreakdown(row.books,"books",directory.periods);
+    const claimed = books.total / 100;
     const kind = !row.books.length ? row.items.some(i=>i.books || i.g2b?.laterBooking) ? "shift" : "notInTally"
       : row.books.every(i=>!i.books?.tax.total) ? "noGst" : "normal";
-    return {...row, claimed, invoices:row.items.length, exceptions:open.length,
+    return {...row, claimed, incomplete:books.incomplete, invoices:row.items.length, exceptions:open.length,
       badge:pairs.size ? {label:open.length+" to review",tone:"warn" as const} : matchStatus(row.items.length,open.length,kind),
       hasPair:pairs.size>0, atRisk:actions.reduce((sum,i)=>sum+riskOf(i),0)};
   }).sort((a,b)=>b.atRisk-a.atRisk || b.claimed-a.claimed || a.gstin.localeCompare(b.gstin)),[directory]);
@@ -112,8 +113,8 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
   const explanation = {
     all:"Every GSTIN found in Tally or the GST portal.",
     both:"Found in both sources. Individual invoices may still differ.",
-    books:"Recorded in Tally, missing from both GSTR-2A and GSTR-2B.",
-    portal:"Reported in GSTR-2A or GSTR-2B, missing from Tally.",
+    books:"Booked in Tally. No GSTR-2A or 2B record in the selected months.",
+    portal:"Reported in GSTR-2A or GSTR-2B. No Tally booking in the selected months.",
   };
   return (
     <div className="space-y-3">
@@ -157,7 +158,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
                 <tr key={s.gstin} onClick={() => setOpenGstin(s.gstin)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") setOpenGstin(s.gstin); }}
                   className="h-[52px] cursor-pointer border-b border-[#ece6dc] hover:bg-[rgba(237,230,217,0.42)] focus:bg-[rgba(237,230,217,0.42)] focus:outline-none">
                   <td className={td}><span className="block min-w-[220px] max-w-[40ch] whitespace-normal break-words leading-snug text-[12.5px] font-medium text-[#1a1a1a]">{(s.name && s.name.toUpperCase() !== s.gstin.toUpperCase() ? s.name : "") || profile?.legalName || <span className="italic text-[#6b6157]">Name unavailable</span>}</span><span className="font-mono text-[11.5px] text-[#6b6157]">{s.gstin}</span></td>
-                  <td className={`${td} text-right tabular-nums`}>{s.invoices}</td><td className={`${td} text-right tabular-nums`}>{s.exceptions}</td><td className={`${td} text-right tabular-nums`}>{s.books.length ? rupees(s.claimed) : "—"}</td>
+                  <td className={`${td} text-right tabular-nums`}>{s.invoices}</td><td className={`${td} text-right tabular-nums`}>{s.exceptions}</td><td className={`${td} text-right tabular-nums`}>{s.incomplete ? "Recalculate" : s.books.length ? rupees(s.claimed) : "—"}</td>
                   <td className={`${td} text-right font-semibold tabular-nums ${s.hasPair ? "text-stone-700" : s.atRisk ? "text-[#991b1b]" : "text-[#b5a99a]"}`}>{s.atRisk >= 1 ? rupees(s.atRisk) : "—"}</td>
                   <td className={td}><Pill tone={s.badge.tone}>{s.badge.label}</Pill></td>
                   {showStatus && <td className={td} onClick={(e) => e.stopPropagation()}>

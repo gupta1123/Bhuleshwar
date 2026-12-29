@@ -102,7 +102,7 @@ test("month ranges cover the whole month, leap years included", () => {
 test("the fetcher asks Tally for masters first and the voucher list, one request at a time", async () => {
   const seen = [];
   const exportXml = async (xml, label) => {
-    seen.push([label, /SVFROMDATE>(\d+)/.exec(xml)?.[1] ?? "", /SVTODATE>(\d+)/.exec(xml)?.[1] ?? "", /SVCURRENTCOMPANY>([^<]*)/.exec(xml)?.[1]]);
+    seen.push([label, /SVFROMDATE[^>]*>(\d+)/.exec(xml)?.[1] ?? "", /SVTODATE[^>]*>(\d+)/.exec(xml)?.[1] ?? "", /SVCURRENTCOMPANY>([^<]*)/.exec(xml)?.[1]]);
     if (/ledgers/.test(label)) return named("LEDGER", [["Vertex Industrial", "Sundry Creditors", "<PARTYGSTIN>27AAAAA0000A1Z5</PARTYGSTIN>"], ["Steel Purchase", "Purchase Accounts"]]);
     if (/groups/.test(label)) return named("GROUP", [["Purchase Accounts", ""]]);
     if (/types/.test(label)) return named("VOUCHERTYPE", [["Purchase", ""]]);
@@ -223,4 +223,17 @@ test("zero tax expense preserves the balanced party total without inventing a ta
   assert.equal(v.taxableValue,0);
   assert.equal(v.grandTotal,95902);
   assert.equal(v.partyAmount,95902);
+});
+
+test("previous financial year sets typed dates on both voucher collection and Day Book", async () => {
+  const reads = [];
+  await fetchPurchaseRegister({ company: "FY check", period: "2025-11", exportXml: async (xml,label) => {
+    if (/vouchers|day book/.test(label)) {
+      reads.push(label);
+      assert.ok(xml.includes('<SVFROMDATE TYPE="Date">20251101</SVFROMDATE>'));
+      assert.ok(xml.includes('<SVTODATE TYPE="Date">20251130</SVTODATE>'));
+    }
+    return "<ENVELOPE></ENVELOPE>";
+  }});
+  assert.deepEqual(reads, ["GST register vouchers","GST register day book"]);
 });

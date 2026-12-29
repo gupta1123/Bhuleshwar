@@ -57,7 +57,7 @@ export const buildGroupMasterXml = (company) => collectionXml(company, "Group", 
 export const buildVoucherTypeXml = (company) => collectionXml(company, "VoucherType", "NAME,PARENT");
 
 export function buildDayBookXml(company, from, to) {
-  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Day Book</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVCURRENTCOMPANY>${escapeXml(company)}</SVCURRENTCOMPANY><SVFROMDATE>${from}</SVFROMDATE><SVTODATE>${to}</SVTODATE></STATICVARIABLES></DESC></BODY></ENVELOPE>`;
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Day Book</ID></HEADER><BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVCURRENTCOMPANY>${escapeXml(company)}</SVCURRENTCOMPANY><SVFROMDATE TYPE="Date">${from}</SVFROMDATE><SVTODATE TYPE="Date">${to}</SVTODATE></STATICVARIABLES></DESC></BODY></ENVELOPE>`;
 }
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -76,7 +76,7 @@ const VOUCHER_FETCH =
 export function buildVoucherCollectionXml(company, from, to) {
   if (!from || !to) return collectionXml(company, "Voucher", VOUCHER_FETCH);
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>GstRecoColl</ID></HEADER>
-<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${escapeXml(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>
+<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${escapeXml(company)}</SVCURRENTCOMPANY><SVFROMDATE TYPE="Date">${from}</SVFROMDATE><SVTODATE TYPE="Date">${to}</SVTODATE><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>
 <TDL><TDLMESSAGE><COLLECTION NAME="GstRecoColl" ISMODIFY="No"><TYPE>Voucher</TYPE><FETCH>${VOUCHER_FETCH}</FETCH><FILTERS>GstRecoMonth</FILTERS></COLLECTION>
 <SYSTEM TYPE="Formulae" NAME="GstRecoMonth">$Date &gt;= $$Date:"${tdlDate(from)}" AND $Date &lt;= $$Date:"${tdlDate(to)}"</SYSTEM></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
 }

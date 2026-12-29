@@ -76,7 +76,7 @@ function statusOf(item: GstItem) {
 
 function statusLead(item: GstItem) {
   if (item.bucket==="booksOnly" && item.docType==="crn") return "Tally has a purchase debit note. Check for a supplier credit note against the original invoice, including other periods and different reference numbers.";
-  if (item.bucket==="valueDiff" && uncertainBase(item.books)) return "Tally shows GST. The import could not confirm how much of the expense was taxable. Check the bill and expense split.";
+  if (item.bucket==="valueDiff" && uncertainBase(item.books)) return "Check the original bill to confirm how much of the expense was taxable.";
   if (doubleTaxable(item)) return "The imported taxable value is about twice GSTR-2B. Compare the original Tally voucher with the invoice before changing either record.";
   if (taxableDiff(item)) return "The taxable amounts differ. Check the imported purchase amounts against the original vouchers before editing Tally.";
   if (isDateOnly(item)) return "The invoice dates differ. Compare both dates with the original invoice.";
@@ -359,6 +359,12 @@ function CompareGrid({ item: original }: { item: GstItem }) {
   const valueOf = (name: string, side: Side, r: (typeof ROWS)[number]) =>
     name==="Tally" && r.label==="Taxable value" && uncertainBase(side) ? undefined : r.get(side) * (name === "Tally" ? times : 1);
   const rows = ROWS.filter((r) => !r.optional || cols.some(([, s]) => s && r.get(s) > 0));
+  // The matching rules test each GST component separately, even for the total row.
+  const componentAlert = !!item.books && !!portal && (["cgst","sgst","igst","cess"] as const).some(
+    key => exceedsTolerance(item, item.books!.tax[key]*times, portal.tax[key])
+  );
+  const amountAlert = (total:boolean | undefined, a?:number, b?:number) =>
+    a!==undefined && b!==undefined && (total ? componentAlert : exceedsTolerance(item,a,b));
   const dateDiff = both && !sameDate(item.books!.invoiceDate, portal!.invoiceDate);
   const grid = { gridTemplateColumns: `112px repeat(${cols.length}, minmax(145px,1fr))${both ? " minmax(145px,0.9fr)" : ""}` };
   const cell = "px-3 py-2";
@@ -369,7 +375,7 @@ function CompareGrid({ item: original }: { item: GstItem }) {
         {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
       </div>}
       {item.books?.raw?.partyAmount!=null && <p className="mb-2 text-xs text-stone-700">
-        Tally party amount {money(item.books.raw.partyAmount)} (includes adjustments)
+        Tally party amount {money(item.books.raw.partyAmount)}
       </p>}
       {item.books && uncertainBase(item.books) && !taxOf(item.books) && <p className="mb-2 text-xs text-stone-700">
         No GST recorded. Check the original voucher for the purchase amount and tax treatment.
@@ -398,7 +404,7 @@ function CompareGrid({ item: original }: { item: GstItem }) {
           return <div key={r.label} className="border-t border-stone-200 py-2 tabular-nums">
             <div className="mb-1 flex flex-wrap justify-between font-semibold">
               <span>{r.label}</span>
-              {base!==undefined && other!==undefined && <span className="text-amber-900">{deltaText(delta(base,other))}</span>}
+              {base!==undefined && other!==undefined && <span className={amountAlert(r.total,base,other) ? "text-amber-900" : "text-stone-600"}>{deltaText(delta(base,other))}</span>}
             </div>
             {cols.map(([name,s])=>s && <div key={name} className="flex justify-between text-stone-600"><span>{name}</span><span>{valueOf(name,s,r)===undefined ? "Unverified" : money(valueOf(name,s,r))}</span></div>)}
           </div>;
@@ -433,10 +439,10 @@ function CompareGrid({ item: original }: { item: GstItem }) {
               <div className={`${cell} ${r.total ? "text-[#1a1a1a]" : "text-[#6b6157]"}`}>{r.label}</div>
               {cols.map(([name, side], i) => {
                 const value = side ? valueOf(name, side, r) : undefined;
-                const diff = i > 0 && differs(base, value);
+                const diff = i > 0 && amountAlert(r.total,base,value);
                 return <div key={name} className={`${cell} text-right ${diff ? "font-semibold text-[#1a1a1a]" : side ? "text-[#1a1a1a]" : "text-[#b5a99a]"}`}>{side && value===undefined ? "Unverified" : money(value)}</div>;
               })}
-              {both && <div className={`${cell} text-right ${gap ? "bg-[#fef2f2] font-semibold text-[#991b1b]" : "text-[#b5a99a]"}`}>{gap===undefined ? "—" : deltaText(gap)}</div>}
+              {both && <div className={`${cell} text-right ${gap && amountAlert(r.total,base,other) ? "bg-[#fef2f2] font-semibold text-[#991b1b]" : gap ? "text-stone-600" : "text-[#b5a99a]"}`}>{gap===undefined ? "—" : deltaText(gap)}</div>}
             </div>
           );
         })}

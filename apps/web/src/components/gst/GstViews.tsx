@@ -11,7 +11,7 @@ import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
-import { comparisonSides, legacyDuplicate, extra2A, issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
+import { summaryDetail, comparisonSides, legacyDuplicate, extra2A, issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
@@ -998,6 +998,65 @@ function inFilter(item: GstItem, full: string) {
   return item.bucket === id;
 }
 
+const summaryGroups = [
+  ["check","Invoice checks","Check missing entries, amounts and references"],
+  ["rcm","Reverse charge","Check liability, payment and ITC records"],
+  ["timing","Different months","Compare booking and reporting periods"],
+  ["hold","On hold","Follow up on pending checks"],
+  ["done","Reviewed","View completed decisions"],
+  ["matched","Matched","View matching records"],
+  ["related","Other periods","View linked records"],
+];
+
+function InvoiceSummary({rows,recordCount,openGroup,needs}:{
+  rows:SummaryRow[]; needs:boolean; recordCount:number; openGroup:(group:string,detail?:string)=>void;
+}) {
+  return <section aria-label="Invoice summary" className="inv-summary rounded-xl border border-stone-200 bg-white text-xs">
+    <header className="flex flex-wrap items-center justify-between gap-1 px-4 py-3">
+      <strong className="text-sm">{rows.length} {needs ? (rows.length===1?"review":"reviews") : (rows.length===1?"row":"rows")} in this view</strong>
+      {recordCount>rows.length && <span className="text-stone-600">{recordCount} records · {recordCount-rows.length} {recordCount-rows.length===1?"pair":"pairs"} grouped</span>}
+    </header>
+    {summaryGroups.map(([group,title,action])=>{
+      const subset=rows.filter(r=>r.group===group);
+      if(!subset.length) return null;
+      const details=new Map<string,SummaryRow[]>();
+      for(const row of subset) {
+        const key=row.label+"|"+row.metric;
+        if(!details.has(key)) details.set(key,[]);
+        details.get(key)!.push(row);
+      }
+      return <details key={group} className="group border-t border-stone-200">
+        <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3 hover:bg-stone-50">
+          <ChevronRight size={15} className="shrink-0 text-stone-500 group-open:rotate-90"/>
+          <span className="flex flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
+            <strong className="text-[13px] sm:w-40">{title}</strong>
+            <span className="text-stone-600">{action}</span>
+          </span>
+          <strong className="text-sm tabular-nums">{subset.length}</strong>
+        </summary>
+        <div className="bg-stone-50 px-4 sm:pl-11">
+          {Array.from(details.entries()).sort((a,b)=>b[1].length-a[1].length).map(([key,list])=>{
+            const {label,metric}=list[0];
+            const amount=list.every(r=>r.value>=0) ? list.reduce((n,r)=>n+r.value,0)/100 : undefined;
+            return <button key={key} className="flex w-full items-center gap-2 border-t border-stone-200 py-2.5 text-left hover:text-emerald-800"
+              onClick={()=>openGroup(group,key)}>
+              <span className="flex flex-1 flex-col gap-1 sm:flex-row sm:justify-between">
+                <span className="font-medium">{label} ({list.length})</span>
+                <span className="text-stone-600">{metric} <b className="inline-block text-stone-800 tabular-nums sm:min-w-28 sm:text-right">{money(amount)}</b></span>
+              </span><ChevronRight size={14}/>
+            </button>;
+          })}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 py-2.5">
+            <span className="text-stone-600">{group==="rcm"?"Compare with GSTR-3B 3.1(d). Payment isn’t verified.":"One reason per row. Amounts shown without signs."}</span>
+            <button className="ml-auto flex items-center gap-1 font-semibold text-emerald-800" onClick={()=>openGroup(group)}>View all {subset.length}<ArrowRight size={14}/></button>
+          </div>
+        </div>
+      </details>;
+    })}
+  </section>;
+}
+type SummaryRow = ReturnType<typeof summaryDetail> & {group:string;item:GstItem};
+
 export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onPreview, initialQuery = "" }: {
   onPreview?:PreviewDecision;
   run: GstRun | null; scope: GstScopeInput; bucket: string; onBucket: (id: string) => void; onChanged: () => Promise<void>; onRun: () => void; initialQuery?: string;
@@ -1014,6 +1073,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
     const hints=possibleReferences(run?.items ?? []);
     return new Map(rows.map(i=>[i,issueTypes(i,hints.get(i) ?? false)]));
   },[run]);
+  const [focus,setFocus]=useState<{group:string;detail?:string}|null>(null);
   const [panel,setPanel] = useState<"filters"|"summary"|null>(null);
   if (!run) return <NoRun onRun={onRun}/>;
   const related = run.relatedItems ?? [];
@@ -1049,15 +1109,19 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
     selectedReason.replace("status:","") : "";
   const rank = (i:GstItem) => ["check","rcm","timing","hold","done","matched"].indexOf(reviewQueue(i));
   const amount = (i:GstItem) => sort==="value" ? invoiceValue(i,pairs.get(i)) : gstMagnitude(i,sort,1,pairs.get(i));
-  const records=dataset.filter(i=>matches(i,selectedReason));
-  const visible=new Set(records);
-  const items = records.filter(i=>!i.g2b || !visible.has(pairs.get(i)!)).sort((a,b)=>
+  const filtered=dataset.filter(i=>matches(i,selectedReason));
+  const visible=new Set(filtered);
+  const grouped = filtered.filter(i=>!i.g2b || !visible.has(pairs.get(i)!)).sort((a,b)=>
     (sort==="priority" ? rank(a)-rank(b) : sort==="date" ? (b.invoiceDate||"").localeCompare(a.invoiceDate||"") : 0) ||
     (sort==="supplier" || sort==="date" ? 0 : amount(b)-amount(a)) ||
     nameOf(a).localeCompare(nameOf(b)) || a.invoiceNo.localeCompare(b.invoiceNo,undefined,{numeric:true}));
-  const selectReason = (id:string)=>{setReason(id);onBucket(main);};
-  const reviewed = searched.filter(i=>reviewQueue(i)==="done").length;
-  const total = searched.filter(i=>i.bucket!=="matched").length;
+  const rows=grouped.map(item=>({item,group:main==="related"?"related":reviewQueue(item),
+    ...summaryDetail(item,issues.get(item)??[],pairs.get(item))})).filter(row=>!focus ||
+      (row.group===focus.group && (!focus.detail || focus.detail===row.label+"|"+row.metric)));
+  const items=rows.map(r=>r.item);
+  const shown=new Set(items);
+  const records=filtered.filter(i=>shown.has(i) || !!i.g2b && shown.has(pairs.get(i)!));
+  const selectReason = (id:string)=>{setFocus(null);setReason(id);onBucket(main);};
   const doubled = items.filter(doubleTaxable).length;
   const reset = ()=>{setQuery("");setSupplier("");setSupplierQuery("");setThreshold("");setCustom("");setSort("priority");selectReason("");};
   const filters = [minGap && "GST diff. > ₹"+minGap,
@@ -1067,7 +1131,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   return <div className="space-y-3">
     <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
       <select aria-label="Invoice status" className={inputCls+" !h-9 min-w-0 w-full max-sm:col-span-2 sm:!w-44 !font-semibold"} value={main}
-        onChange={e=>{setReason("");onBucket(e.target.value);}}>
+        onChange={e=>{setFocus(null);setReason("");onBucket(e.target.value);}}>
         {tabs.map(([id,label])=><option key={id} value={id}>{label} ({id==="related" ? references.length : searched.filter(i=>inFilter(i,id)).length})</option>)}
       </select>
         <select disabled={!menu.length && !selectedReason} aria-label="Issue type" title={selectedLabel || emptyLabel || "All issue types"} className={inputCls+" !h-9 min-w-0 truncate w-full sm:!w-72 max-sm:col-span-2 max-sm:!px-1.5"} value={selectedReason}
@@ -1095,27 +1159,8 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
       </button>
     </div>
     </div>
-    {panel==="summary" && <div className="rounded-xl border border-stone-200 bg-white px-4 py-3 text-xs text-stone-600">
-      <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-stone-800">{reviewed} of {total} reviewed</strong>
-        {total>0 && <progress aria-label="Review progress" className="h-1.5 w-24 accent-emerald-700" value={reviewed} max={total}/>}
-        <span className="ml-auto">Gross GST by source · Notes shown at absolute value</span>
-      </div>
-      <div className="mt-3 grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-2 border-t border-stone-100 pt-3 text-right tabular-nums max-sm:text-[11px]">
-        <span className="text-left">Outstanding</span><span>Tally</span><span>Portal</span>
-        {[...reviewCategories,["hold","On hold"]].map(([id,title])=>{
-          const rows = searched.filter(i=>reviewQueue(i)===id);
-          const gross = (source:"tally"|"portal") => rows.reduce((sum,i)=>sum+Math.max(0,gstMagnitude(i,source)),0)/100;
-          return rows.length>0 && <button key={id} className="col-span-3 grid grid-cols-subgrid items-center text-right hover:text-emerald-800"
-            onClick={()=>{setReason(id==="hold"?"":id);onBucket(id==="hold"?"hold":"needs");setPanel(null);}}>
-            <span className="text-left font-medium text-emerald-800">{title} ({rows.length})</span>
-            <span>{money(gross("tally"))}</span><span>{money(gross("portal"))}</span>
-          </button>;
-        })}
-      </div>
-      <p className="mt-3">GST difference = Tally − portal. Portal amounts use GSTR-2B unless marked 2A.</p>
-      {references.length>0 && <button className="mt-2 font-medium text-emerald-800 underline" onClick={()=>{setReason("");onBucket("related");setPanel(null);}}>Linked to other periods ({references.length})</button>}
-    </div>}
+    {panel==="summary" && <InvoiceSummary needs={main==="needs"} rows={rows} recordCount={records.length}
+      openGroup={(group,detail)=>{setFocus({group,detail});setPanel(null);}}/>}
     {panel==="filters" && <div className="grid gap-2 sm:grid-cols-3">
         <div className="flex flex-col gap-2">
           <input type="search" className={inputCls} placeholder="Find supplier or GSTIN" aria-label="Find supplier or GSTIN"
@@ -1145,9 +1190,12 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
         </select>
     </div>}
     <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-      <span aria-live="polite">{showLinks && !items.length ? "No matches in this list" : records.length+(records.length===1?" record":" records")+(records.length!==items.length ? " · "+items.length+(main==="needs" ? (items.length===1?" review":" reviews") : (items.length===1?" row":" rows")) : "")}</span>
+      <span className={panel==="summary"?"sr-only":""} aria-live="polite">{showLinks && !items.length ? "No matches in this list" : records.length+(records.length===1?" record":" records")+(records.length!==items.length ? " · "+items.length+(main==="needs" ? (items.length===1?" review":" reviews") : (items.length===1?" row":" rows")) : "")}</span>
       {panel!=="filters" && filters.map((label,index)=><span key={index} className="max-w-full truncate rounded bg-stone-200/70 px-2 py-1">{label}</span>)}
-      {(query||selectedReason||filters.length>0) && <button onClick={reset} className="font-medium text-emerald-800 underline">Clear</button>}
+      {focus && <button onClick={()=>setFocus(null)} className="rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-900">
+        {focus.detail?.split("|").join(" · ") ?? summaryGroups.find(g=>g[0]===focus.group)?.[1]} ×
+      </button>}
+      {(query||selectedReason||focus||filters.length>0) && <button onClick={reset} className="font-medium text-emerald-800 underline">Clear</button>}
     </div>
     {doubled>0 && items.length>1 && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
       <span>In <b>{doubled} {doubled===1?"record":"records"}</b>, the Tally taxable value is about twice the GSTR-2B value. Check the import first.</span>

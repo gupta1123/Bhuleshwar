@@ -291,3 +291,27 @@ export function issueMenu(scope:GstItem[], issues:Map<GstItem,string[]>, needs:b
     {label:"Additional checks",options:shortcuts.filter(present)},
   ].filter(g=>g.options.length);
 }
+
+// One primary reason per displayed row. The issue menu can still show overlapping flags.
+export function summaryDetail(i:GstItem, flags:string[], partner?:GstItem) {
+  const {books,portal}=comparisonSides(i,partner);
+  const source=i.g2b || partner?.g2b ? "GSTR-2B" : portal ? "GSTR-2A" : "";
+  const queue=reviewQueue(i);
+  const note=i.docType==="crn" || i.docType==="dbn";
+  let label=flags.find(t=>t!=="Different month") || "Other records";
+  if(queue==="timing") {
+    label=books?.period && portal?.period && books.period!==portal.period
+      ? (books.period<portal.period ? "Booked earlier in Tally" : "Booked later in Tally") : "Different month";
+  } else if(queue==="rcm") label="Reverse charge";
+  else if(note) label=portal ? (i.docType==="crn" ? "Supplier credit notes" : "Supplier debit notes")
+    : (i.docType==="crn" ? "Tally debit notes" : "Tally credit notes");
+  else if(source==="GSTR-2A") label="GSTR-2A only";
+  else if(flags.includes("Possible swap")) label="Possible swap";
+  else if(flags.includes("Credit / debit notes")) label="Invoices with notes";
+  else if(queue==="matched") label="Matched invoices";
+  if(partner && !note) label="Possible invoice pairs";
+  const compare=!!books && !!portal && !partner && !note && queue!=="rcm" && queue!=="timing" && source==="GSTR-2B";
+  const metric=compare ? "Absolute GST difference" : portal ? source+" GST" : "Tally GST";
+  const value=gstMagnitude(i,compare ? "gap" : portal ? "portal" : "tally",1,partner);
+  return {label,metric,value};
+}

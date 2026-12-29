@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import { usePathname } from 'next/navigation';
+import { gstOnly } from '@autodealer/shared/lib/access';
 import { useAccess } from '@/components/access/AccessProvider';
 import { apiFetch } from '@/lib/api-client';
 import { readPreferredTallyConnectionId } from '@/lib/tally-company-selection';
@@ -26,6 +27,7 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
   const [value, setValue] = useState(INITIAL_TALLY_INDICATOR);
   const [rows, setRows] = useState<ConnectionObservation[] | null>(null);
   const {snapshot, enforcementRequired, loading} = useAccess();
+  const restricted=gstOnly(snapshot);
   const identity = snapshot ? JSON.stringify([snapshot.organizationId, snapshot.member.user_id, snapshot.revision]) : null;
   const publicPage = /^\/(?:auth|login|signin|signup)(?:\/|$)/.test(usePathname());
   const blocked = publicPage || loading || (enforcementRequired && !identity);
@@ -88,7 +90,7 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
       pending = true;
       controller = new AbortController();
       try {
-        const response = await apiFetch('/api/tally/connections', {cache:'no-store',
+        const response = await apiFetch(restricted?'/api/tally/connections?purpose=gst-status':'/api/tally/connections', {cache:'no-store',
           signal:AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])});
         if (!active || version !== generation || started <= latestStart) return;
         if (response.status === 401 || response.status === 403) {
@@ -169,6 +171,6 @@ export function TallyStatusProvider({children}: {children: React.ReactNode}) {
       window.removeEventListener('kalika:tally-status-observed', observed);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [blocked, publicPage, identity]);
+  }, [blocked, publicPage, identity, restricted]);
   return <Context.Provider value={value}><Connections.Provider value={rows}>{children}</Connections.Provider></Context.Provider>;
 }

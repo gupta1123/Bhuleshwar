@@ -92,7 +92,7 @@ export function SupplierEvidence({item,scope,preview,runId,timing}:{timing?:bool
           body:JSON.stringify({...scope,runId,itemKey:item.key,commandId}),
         });
         const payload = await response.json().catch(()=>({}));
-        if (response.status===403) throw new Error("Ask your administrator for GST invoice evidence access under Purchases.");
+        if (response.status===403) throw new Error("Ask your administrator for GST invoice evidence access.");
         if (!response.ok || !payload.command?.id) throw new Error(payload.error || "Supplier ledger unavailable.");
         return payload.command;
       };

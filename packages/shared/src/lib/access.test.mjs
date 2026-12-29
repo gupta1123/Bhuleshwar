@@ -28,3 +28,17 @@ test('defaults and dependencies are explicit',()=>{
  assert.throws(()=>validatePermissions(['purchases.view','purchases.view']));
  assert.match(accessSummary({...snapshot.member,modules:['purchases']},{name:'Operator',permissions:[]}),/Cannot post/);
 });
+
+test('GST operator is restricted to the assigned company and reconciliation actions',()=>{
+ const permissions=['gst.view','gst.prepare','gst.evidence'];
+ const gst={...snapshot,member:{...snapshot.member,modules:['gst']},role:{...snapshot.role,permissions}};
+ for(const key of permissions){
+   assert.equal(canAccess(gst,key,'a'),true);
+   assert.equal(canAccess(gst,key,'b'),false);
+   assert.equal(canAccess(gst,key,null),false);
+ }
+ for(const key of ['purchases.view','purchases.prepare','purchases.evidence','purchases.post','settings.manage','connections.manage','team.manage','roles.manage','bank.view','discounts.view','followups.view'])
+   assert.equal(canAccess(gst,key,'a'),false);
+ assert.equal(canAccess(snapshot,'gst.prepare','a'),true);
+ assert.equal(canAccess(snapshot,'gst.evidence','a'),false);
+});

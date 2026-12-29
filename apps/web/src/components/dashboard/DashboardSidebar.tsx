@@ -21,6 +21,7 @@ import styles from "./DashboardSidebar.module.css";
 import { useTallyIndicator } from '@/components/tally/TallyStatusProvider';
 import { useAccess } from '@/components/access/AccessProvider';
 import { canAccess } from '@autodealer/shared/lib/access';
+import { gstOnly } from '@autodealer/shared/lib/access';
 import { pagePermissions } from '@autodealer/shared/lib/access-routes';
 
 /* ── Sectioned nav ───────────────────────────── */
@@ -83,7 +84,7 @@ export interface DashboardSidebarProps {
 export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSidebarProps) {
   const pathname = usePathname();
   const {snapshot}=useAccess();
-  const visible=(href:string)=>!snapshot?.sharingEnabled||pagePermissions(href).length===0||pagePermissions(href).some(p=>canAccess(snapshot,p));
+  const visible=(href:string)=>gstOnly(snapshot) ? href==="/gst" : !snapshot?.sharingEnabled||pagePermissions(href).length===0||pagePermissions(href).some(p=>canAccess(snapshot,p));
   const sections=SIDEBAR_SECTIONS.map(section=>({...section,items:section.items.filter(item=>visible(item.href))})).filter(section=>section.items.length>0);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
@@ -190,7 +191,7 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
 
       <div className={styles.spacer} />
 
-      <div className={styles.tallyStatusWrapper}>
+      {!gstOnly(snapshot) && <div className={styles.tallyStatusWrapper}>
         <Link
           href="/tally-prime?view=connection"
           className={`${styles.tallyStatusChip} ${styles[`tallyStatus_${tallyStatus}`]}`}
@@ -230,7 +231,7 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
           </span>
           <PlugZap className={styles.tallyStatusIcon} aria-hidden="true" />
         </Link>
-      </div>
+      </div>}
 
       {/* ── USER ROW (opens popover) ── */}
       <div className={styles.userRowWrapper} ref={userRowRef}>
@@ -251,12 +252,12 @@ export function DashboardSidebar({ user, defaultCollapsed = false }: DashboardSi
                 </div>
               </div>
               
-              <div className={styles.popoverMenu}>
+              {!gstOnly(snapshot) && <div className={styles.popoverMenu}>
                 <Link href="/settings" className={styles.popoverMenuItem} onClick={() => setPopoverOpen(false)}>
                   <Settings size={14} className={styles.popoverMenuIcon} />
                   <span>Settings</span>
                 </Link>
-              </div>
+              </div>}
 
               <div className={styles.popoverFooter}>
                 <form action="/auth/signout" method="post" className="w-full">

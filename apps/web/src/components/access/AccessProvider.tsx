@@ -1,7 +1,7 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import type { AccessSnapshot } from '@autodealer/shared/lib/access';
+import { gstOnly, type AccessSnapshot } from '@autodealer/shared/lib/access';
 import { apiFetch } from '@/lib/api-client';
 import { consumeAccessEvents } from '@/lib/access-live';
 
@@ -113,6 +113,17 @@ export function AccessProvider({ children }: { children: ReactNode }) {
     generation.current++; sessionStorage.setItem('kalika-access-organization', id);
     setSnapshot(null); setLoading(true); invalidate(); void refresh();
   }, [organizations, refresh, invalidate]);
+  const restricted=gstOnly(snapshot) && pathname!=='/gst' && pathname!=='/account/change-password' &&
+    !pathname.startsWith('/auth/') && pathname!=='/login';
+  useEffect(()=>{ if(restricted) router.replace('/gst'); },[restricted,pathname,router]);
+  const privatePage=!/^\/(login|auth)(\/|$)/.test(pathname);
+  if(privatePage && loading) return <p role="status" className="p-6">Checking access…</p>;
+  if(privatePage && !snapshot && (enforcementRequired || process.env.NODE_ENV==='production')) {
+    return <section className="p-8"><p role="alert">{error || 'Select an organization to continue.'}</p>
+      <button onClick={()=>void refresh()}>Check again</button>
+      <form action="/auth/signout" method="post"><button type="submit">Sign out</button></form></section>;
+  }
+  if(restricted) return <p role="status" className="p-6">Opening GST reconciliation…</p>;
   return <Context.Provider value={{ snapshot, loading, error, enforcementRequired, organizations, refresh, selectOrganization }}>{children}</Context.Provider>;
 }
 export const useAccess = () => useContext(Context);

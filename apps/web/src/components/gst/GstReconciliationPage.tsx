@@ -18,6 +18,7 @@ import { supplierDirectory } from "./gst-suppliers";
 import { ConnectView, SettingsView, SuppliersView } from "./GstAdminViews";
 import { Alert, btn, btnPrimary, Drawer, Empty } from "./gst-ui";
 import { useTallyConnections } from "@/components/tally/TallyStatusProvider";
+import { gstOnly } from '@autodealer/shared/lib/access';
 import { useAccess } from "@/components/access/AccessProvider";
 import { scopeKey } from "@/lib/gst-company";
 
@@ -128,6 +129,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
   scope: GstScopeInput | null; choices: GstScopeInput[] | null; tallyOffline: boolean;
   unavailable: boolean; selectCompany: (key: string) => void;
 }) {
+  const restricted=gstOnly(useAccess().snapshot);
   const [tab, setTab] = useState<Tab>("Overview");
   const [bucket, setBucket] = useState("needs");
   const [mode,setMode] = useState<DataAction | "import">("import");
@@ -429,7 +431,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                     <span className="h-1 w-16 overflow-hidden rounded-full bg-[#e8e0d4]"><i className="block h-full bg-[#16a34a] transition-[width] duration-300" style={{ width: `${Math.max(6, pct)}%` }} /></span>
                   </button>
                 ) : view && <span className="hidden sm:inline">Matched {ago(view.run.createdAt)}</span>}
-                <span className="relative" ref={menuRef}>
+                {!restricted && <span className="relative" ref={menuRef}>
                   <button onClick={() => setMenuOpen((o) => !o)} aria-haspopup="menu" aria-expanded={menuOpen} aria-label="GST account and settings"
                     className="grid h-8 w-8 place-items-center rounded-lg text-[#3d3530] hover:bg-[#ede6d9] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c9a86a]"><Settings className="h-4 w-4" /></button>
                   {menuOpen && (
@@ -441,7 +443,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                       </span>
                     </>
                   )}
-                </span>
+                </span>}
               </span>
             ) : undefined}
           />
@@ -450,7 +452,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
             <Alert tone="warn">Couldn’t load companies. Retrying…</Alert>
           ) : !scope && choices ? (
             choices.length ? <div className="rounded-xl border border-[#ded8d0] bg-white p-4">{companyPicker}</div> :
-              <Empty icon={<Plug className="h-7 w-7" />} title="No linked company" text="Check the company link and server pairing in Tally Connector." action={<a href="/tally-prime?view=connection" className={btn}>Open Tally Connector</a>} />
+              <Empty icon={<Plug className="h-7 w-7" />} title="No linked company" text="Check the company link and server pairing in Tally Connector." action={!restricted && <a href="/tally-prime?view=connection" className={btn}>Open Tally Connector</a>} />
           ) : !scope ? (
             <div role="status" className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" />Checking Tally companies…</div>
           ) : loadFailed ? <Alert tone="bad">Could not load saved results. {error} <button className="underline" onClick={()=>location.reload()}>Retry</button></Alert> : !loaded ? (
@@ -464,7 +466,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
               ) : tallyOffline && (
                 <Alert tone="warn">
                   Showing saved results{run ? ` (matched ${ago(run.run.createdAt)})` : ""}. Open this company in Tally to refresh the books.{" "}
-                  <a href="/tally-prime?view=connection" className="font-medium underline">Open Tally Connector</a>
+                  {!restricted && <a href="/tally-prime?view=connection" className="font-medium underline">Open Tally Connector</a>}
                 </Alert>
               )}
               {error && !setupOpen && <Alert tone="bad">{error}</Alert>}
@@ -518,7 +520,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                       </button></div>
                     </> : <>
                     <b>Estimated GST calls · {missingCalls}</b>
-                    {snapshot ? <p>Read-only preview. Updates are disabled.</p> : !gstOk && missingCalls>0 && <button className={btn} onClick={()=>{setSetupOpen(false);setTab("Connect");}}>Connect GST account</button>}
+                    {snapshot ? <p>Read-only preview. Updates are disabled.</p> : !gstOk && missingCalls>0 && !restricted && <button className={btn} onClick={()=>{setSetupOpen(false);setTab("Connect");}}>Connect GST account</button>}
                     <div className="flex flex-wrap gap-2">
                       <button className={btnPrimary} disabled={snapshot || !!busy || (!gstOk && missingCalls>0) || (tallyOffline && !month?.books)} onClick={()=>sync("import")}>
                         {missingCalls || !month?.books ? "Import and match" : "Match saved data"}
@@ -560,8 +562,8 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
               {view && tab === "Review" && <ReviewView key={period+":"+reviewKey} run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={openSetup} initialQuery={reviewQuery}
                 onPreview={previewDecision} />}
               {run && tab === "Suppliers" && <SuppliersView key={period} active={active} latest={run} history={history} period={period} scope={scope} onCount={setDirectoryCount} onChanged={refreshRun} onPreview={previewDecision} />}
-              {tab === "Connect" && <ConnectView scope={scope} />}
-              {tab === "Settings" && <SettingsView scope={scope} />}
+              {!restricted && tab === "Connect" && <ConnectView scope={scope} />}
+              {!restricted && tab === "Settings" && <SettingsView scope={scope} />}
             </>
           )}
         </div>

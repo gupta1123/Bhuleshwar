@@ -37,7 +37,7 @@ export function SuppliersView({ periods, active, latest, history, period, scope,
   const [profiles, setProfiles] = useState<Record<string, Supplier>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [openGstin, setOpenGstin] = useState<string | null>(null);
+  const [openGstin, setOpenGstin] = useState<string | null>(()=>onPreview?new URLSearchParams(window.location.search).get("supplier"):null);
   const targets = useMemo(() => requiredRuns([{id:latest.run.id,periods:latest.run.periods},...history]),[latest,history]);
   const saved = useMemo(() => {
     const known = [latest, ...(active ? [active] : []), ...extras];

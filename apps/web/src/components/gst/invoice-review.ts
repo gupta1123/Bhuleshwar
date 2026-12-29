@@ -341,3 +341,55 @@ export function timingRange(item:GstItem, periods:string[]) {
   if(!booked || !reported || !timingOnly(item)) return "Check details";
   return periods.includes(booked) && periods.includes(reported) ? "Both months selected" : "One month outside selection";
 }
+
+
+const heads=["cgst","sgst","igst","cess"] as const;
+const paise=(n:number)=>Math.round(n*100);
+export const swapTax=(s:NonNullable<GstSide>)=>heads.reduce((v,k)=>v+paise(s.tax[k]),0);
+const ref=(s:string)=>s.trim().toUpperCase().replace(/^0+(?=\d+$)/,"");
+function fits(i:GstItem,j:GstItem){
+  const a=i.books!,b=j.g2b!;
+  if(!a.invoiceDate||a.invoiceDate!==b.invoiceDate||!(a.tax.taxable>0)||paise(a.tax.taxable)!==paise(b.tax.taxable))return false;
+  const tolerance=Math.min(100,paise(i.tolerance?.amount??1));
+  return Math.abs(swapTax(a)-swapTax(b))<=tolerance&&heads.every(k=>{
+    const x=paise(a.tax[k]),y=paise(b.tax[k]);
+    return x===y||x===Math.round(y/100)*100;
+  });
+}
+
+// Only propose closed, unambiguous cycles. Each source record is used once.
+export function invoiceSwaps(items:GstItem[]){
+  const groups=new Map<string,GstItem[]>();
+  for(const i of items){
+    const a=i.books,b=i.g2b;
+    if(i.bucket!=="valueDiff"||i.matchType!=="exact"||i.docType!=="inv"||!a||!b||
+       !i.gstin||!i.period||a.period!==i.period||b.period!==i.period||!a.invoiceNo||ref(a.invoiceNo)!==ref(b.invoiceNo)||
+       i.flags.length||i.pairKey||a.rcm||b.rcm||b.itcAvailable!=="Y"||a.relatedNotes?.length||b.relatedNotes?.length||
+       a.duplicateBookings?.length||uncertainBase(a)||extra2A(i.g2a,b)||paise(a.tax.taxable)===paise(b.tax.taxable))continue;
+    const k=i.gstin+"|"+i.period;
+    if(!groups.has(k))groups.set(k,[]);
+    groups.get(k)!.push(i);
+  }
+  const result:GstItem[][]=[];
+  for(const rows of groups.values()){
+    const next=new Map<GstItem,GstItem>(),counts=new Map<GstItem,number>();
+    for(const i of rows){
+      const targets=rows.filter(j=>i!==j&&fits(i,j));
+      for(const t of targets)counts.set(t,(counts.get(t)??0)+1);
+      if(targets.length===1)next.set(i,targets[0]);
+    }
+    const seen=new Set<GstItem>();
+    for(const start of rows){
+      let i:GstItem|undefined=start;
+      const chain:GstItem[]=[];
+      while(i&&!seen.has(i)&&counts.get(i)===1){
+        seen.add(i);chain.push(i);i=next.get(i);
+      }
+      if(i!==start||chain.length<2||new Set(chain.map(x=>ref(x.books!.invoiceNo))).size!==chain.length)continue;
+      if(chain.some(x=>x.decision&&x.decision.decision!=="reopen"&&!x.previewSwap))continue;
+      if(chain.some(x=>x.previewSwap!==start.previewSwap))continue;
+      result.push(chain);
+    }
+  }
+  return result;
+}

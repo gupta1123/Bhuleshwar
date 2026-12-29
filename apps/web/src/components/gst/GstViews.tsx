@@ -11,7 +11,8 @@ import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
-import { timingSummary, timingRange, summaryDetail, comparisonSides, legacyDuplicate, extra2A, issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
+import { SwapReview } from "./SwapReview";
+import { invoiceSwaps, timingSummary, timingRange, summaryDetail, comparisonSides, legacyDuplicate, extra2A, issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
@@ -727,7 +728,7 @@ function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, 
 
 // --------------------------------------------------------------------- table
 const PAGE = 50;
-export type PreviewDecision = (key:string, decision:"accept"|"hold"|"reopen", note:string,partner?:string)=>void;
+export type PreviewDecision = (key:string, decision:"accept"|"hold"|"reopen", note:string,partner?:string,swap?:{keys:string[];status:GstItem["previewSwap"];notes:Record<string,string>})=>void;
 const deltaText = (n:number) => (n>0 ? "+" : n<0 ? "−" : "") + money(Math.abs(n)/100);
 const cents = (n:number) => Math.round(n*100);
 const delta = (a:number,b:number) => cents(a)-cents(b);
@@ -852,7 +853,9 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
   onPreview?:PreviewDecision; historyOnly:boolean;
   onStep:{go:(d:-1|1)=>void;pos:number;total:number};
 }) {
-  const [page,setPage]=useState<"overview"|"message"|"matched"|"other"|"monthly"|"issues"|"breakdown">("overview");
+  const [page,setPage]=useState<"overview"|"message"|"matched"|"other"|"monthly"|"issues"|"breakdown">(()=>onPreview&&new URLSearchParams(window.location.search).get("review")===gstin?"issues":"overview");
+  const [comparisonKeys,setComparisonKeys]=useState<string[]>([]);
+  const comparisonScroll=useRef(0);
   const [selected,setSelected]=useState("");
   const [month,setMonth]=useState("");
 
@@ -862,6 +865,13 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
   const items=run.items;
   const pairs=reviewPairs(items);
   const hints=possibleReferences(items);
+  const [swapProgress,setSwapProgress]=useState("");
+  const [swapResult,setSwapResult]=useState("");
+  const [separateKeys,setSeparateKeys]=useState<string[]>([]);
+  const swaps=!historyOnly&&(onPreview||scope.connectionId!=="local-snapshot")?invoiceSwaps(items.filter(i=>run.run.periods.includes(i.period))).map(c=>separateKeys.includes(c[0].key)?c.map(i=>({...i,previewSwap:"separate" as const})):c):[];
+  const comparing=swaps.filter(c=>comparisonKeys.includes(c[0].key));
+  const pendingSwaps=swaps.filter(c=>!c[0].previewSwap);
+  const swapItems=new Set(pendingSwaps.flat());
   const actions=supplierActions(items,run.run.periods);
   const group=(rows:GstItem[])=>{
     const visible=new Set(rows);
@@ -951,7 +961,7 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
   const reviewGroups=reviewing?issueGroups(visible).filter(([k])=>!activeIssue||activeIssue===k):[];
   const reviewRows=reviewGroups.flatMap(([,rows])=>rows);
   const writable=!historyOnly&&(scope.connectionId!=="local-snapshot"||!!onPreview);
-  const selectable=(i:GstItem)=>writable&&periods.includes(i.period)&&!pairs.has(i)&&!i.pairKey&&!i.decision?.pairedWith&&!legacyDuplicate(i);
+  const selectable=(i:GstItem)=>writable&&!swapItems.has(i)&&periods.includes(i.period)&&!pairs.has(i)&&!i.pairKey&&!i.decision?.pairedWith&&!legacyDuplicate(i);
   const chosen=reviewRows.filter(i=>checked.includes(i.key)&&selectable(i));
   function toggleRows(rows:GstItem[],add:boolean){
     const keys=new Set(rows.map(i=>i.key));
@@ -996,7 +1006,13 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
       scroll.current=0;
     }
   },[selected,page]);
-  const message=single ? supplierMessage(name,run.run.periods[0],problems,pairs,hints) : "";
+  useEffect(()=>{
+    if(!comparisonKeys.length&&comparisonScroll.current){
+      document.querySelector("[data-drawer-body]")?.scrollTo(0,comparisonScroll.current);
+      comparisonScroll.current=0;
+    }
+  },[comparisonKeys]);
+  const message=single ? supplierMessage(name,run.run.periods[0],problems.filter(i=>!swapItems.has(i)),pairs,hints) : "";
   const draft=edit?.source===message?edit.text:message;
   const [searchOpen,setSearchOpen]=useState(false);
   const go=(target:typeof page)=>{setSearchOpen(false);clearSelection();setIssueFilter("");setPage(target);setQuery("");setMonth("");setKindFilter("All");setOrigin("overview");setOrder({key:"date",asc:false});setCollapsed([]);setReasonFilter("");setCopied("");};
@@ -1006,21 +1022,73 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
     catch {setCopied("failed");}
   };
   useEffect(()=>{
-    if(page!=="overview" || selected) return;
+    if(page!=="overview" || selected || comparisonKeys.length) return;
     function move(e:KeyboardEvent) {
       if(e.key==="ArrowDown" && onStep.pos<onStep.total){e.preventDefault();onStep.go(1);}
       if(e.key==="ArrowUp" && onStep.pos>1){e.preventDefault();onStep.go(-1);}
     }
     window.addEventListener("keydown",move);
     return ()=>window.removeEventListener("keydown",move);
-  },[page,selected,onStep]);
+  },[page,selected,onStep,comparisonKeys]);
   if(current) {
     const returnToList=()=>{setSelected("");if(page==="other" && !context.length) back();};
     return <ItemDrawer key={current.key} item={current} onStep={pos>=0?{pos:pos+1,total:list.length,go:d=>{if(list[pos+d])setSelected(list[pos+d].key);}}:undefined} partner={pairs.get(current)}
       candidate={pairs.get(current)??hints.get(current)} run={run} scope={scope}
-      back={returnToList} backLabel={reviewing?"Back to reviews":page==="matched"?"Back to matched invoices":page==="other"?"Back to other records":undefined} onClose={returnToList} onPreview={onPreview ? (...args)=>{onPreview(...args);setEdit(null);if(!reviewing)back();} : undefined}
+      back={returnToList} backLabel={comparing.length?"Back to comparison":reviewing?"Back to reviews":page==="matched"?"Back to matched invoices":page==="other"?"Back to other records":undefined} onClose={returnToList} onPreview={onPreview ? (...args)=>{onPreview(...args);setEdit(null);if(!reviewing)back();} : undefined}
       readOnly={historyOnly || !run.run.periods.includes(current.period)}
       onSaved={async()=>{await onChanged();setEdit(null);returnToList();if(!reviewing)back();}}/>;
+  }
+
+  function compareCases(cases:GstItem[][]){
+    comparisonScroll.current=document.querySelector("[data-drawer-body]")?.scrollTop??0;
+    setComparisonKeys(cases.map(c=>c[0].key));
+  }
+  if(swapProgress||swapResult){
+    const closeResult=()=>{if(!swapProgress){setComparisonKeys([]);setSwapResult("");}};
+    return <Drawer open title={name} subtitle={gstin+" · "+range} onClose={closeResult}>
+      <p role="status">{swapProgress||swapResult}</p>
+      {!swapProgress&&<button className={btn+" mt-4"} onClick={closeResult}>Back to records</button>}
+    </Drawer>;
+  }
+  if(comparing.length){
+    const returnFromComparison=()=>setComparisonKeys([]);
+    return <Drawer key="compare" open title={name} subtitle={gstin+" · "+range} onClose={returnFromComparison}
+      leading={<button className="grid size-8 place-items-center" aria-label="Back to records" onClick={returnFromComparison}><ChevronLeft size={18}/></button>}>
+      <SwapReview preview={!!onPreview} cases={comparing} open={openItem} decide={async(rows,status,source)=>{
+        const notes:Record<string,string>={};
+        rows.forEach((i,k)=>{notes[i.key]=status==="confirmed"?"Original bills support "+source+" · Reviewed Tally "+i.books!.invoiceNo+" against GSTR-2B "+rows[(k+1)%rows.length].g2b!.invoiceNo:
+          status==="supplier"?"Awaiting supplier confirmation":status==="tally"?"Flagged for Tally correction":"";});
+        if(onPreview)return onPreview(rows[0].key,status==="confirmed"?"accept":status==="tally"||status==="supplier"?"hold":"reopen","",undefined,{keys:rows.map(i=>i.key),status,notes});
+        if(!status||status==="separate"){
+          setSeparateKeys(keys=>status?[...keys,rows[0].key]:keys.filter(k=>k!==rows[0].key));
+          return;
+        }
+        let count=0;
+        try{
+          for(const i of rows){
+            setSwapProgress("Saving "+(count+1)+" of "+rows.length+" reviews…");
+            await gstCall("POST","/api/gst/decisions",scope,{itemKey:i.key,runId:run.run.id,decision:status==="confirmed"?"accept":"hold",note:notes[i.key]});
+            count++;
+          }
+          setSwapResult(count+(status==="confirmed"?" marked reviewed. References saved in review notes.":" placed on hold. " + notes[rows[0].key]+"."));
+        }catch{
+          setSwapResult("Save interrupted. "+count+" of "+rows.length+" saves confirmed. Check each invoice before continuing.");
+        }finally{
+          try{await onChanged();}catch{setSwapResult(msg=>msg+" Reload to see the latest status.");}
+          setSwapProgress("");
+        }
+      }}/>
+      <button className="mt-5 inline-flex items-center gap-1 text-xs font-medium text-emerald-800" onClick={returnFromComparison}><ChevronLeft size={14}/>Back to {reviewing?"reviews":"supplier"}</button>
+    </Drawer>;
+  }
+  function suggestion(rows:GstItem[]){
+    const cases=pendingSwaps.filter(c=>c.some(i=>rows.includes(i)));
+    if(!cases.length)return null;
+    return <button type="button" onClick={()=>compareCases(cases)}
+      className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1 bg-sky-50/70 px-3 py-3 text-left text-xs text-sky-950 hover:bg-sky-100">
+      <span>{cases.flat().length===2?"These two invoice numbers may be swapped.":"Invoice numbers may be mixed up on "+cases.flat().length+" bills."}</span>
+      <span className="inline-flex items-center gap-1 font-semibold text-sky-800">Compare {cases.length===1?"invoices":cases.length+" cases"}<ArrowRight size={14}/></span>
+    </button>;
   }
 
   // How this supplier stands, one line per status.
@@ -1137,7 +1205,7 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
     leading={page!=="overview"&&<button type="button" title={backText} aria-label={backText} disabled={!!savingBatch} onClick={back} className={iconStyle+" -ml-2 -mr-2"}><ChevronLeft size={18}/></button>}
     toolbar={toolbar} title={<span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span className="min-w-0 [overflow-wrap:anywhere]">{name||"Supplier"}</span>
-      {page==="overview"&&!problems.length&&<span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">{reviewStatus}</span>}
+      {page==="overview"&&!problems.length&&!swaps.length&&<span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-800">{reviewStatus}</span>}
     </span>}
     subtitle={<><button type="button" title="Copy GSTIN" onClick={()=>copy(gstin,"gstin")} className="inline-flex items-center gap-1">{gstin}{copied==="gstin"?<Check size={12}/>:<Copy size={12}/>}</button> · {range}</>}
     footer={reviewing&&(chosen.length||batchNotice||savingBatch)?<div role="status" className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1203,11 +1271,13 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
           </div>}
         </>}
       </section>
+      {swaps.some(c=>c[0].previewSwap)&&<button className="mt-3 text-xs font-medium text-emerald-800" onClick={()=>compareCases(swaps.filter(c=>c[0].previewSwap))}>View invoice pairing decisions</button>}
       {problems.length>0 && <section className="mt-5">
         <div className="mb-1 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-[15px] font-semibold">Needs review <span className="text-sm font-medium tabular-nums text-stone-500">{problems.length}</span></h3>
           {problems.length>1&&<button type="button" aria-label={"View all "+problems.length+" reviews"} className="flex items-center gap-1 py-1.5 text-xs font-medium text-emerald-800 hover:underline" onClick={()=>go("issues")}>View all <ArrowRight size={14}/></button>}
         </div>
+        {suggestion(problems)}
         {problems.length>3?<div className="divide-y divide-stone-100">
           {issueOptions.map(([label,rows])=>{
             const timing=label==="Different months";
@@ -1292,6 +1362,7 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
       })}
     </>}
     {reviewing && <>
+      {swaps.some(c=>c[0].previewSwap)&&<button className="mb-3 text-xs font-medium text-emerald-800" onClick={()=>compareCases(swaps.filter(c=>c[0].previewSwap))}>View invoice pairing decisions</button>}
       {!reviewRows.length&&<p className="py-6 text-center text-sm text-stone-600">{!problems.some(i=>!month||monthOf(i)===month)?"No reviews remaining.":"No results. Try a different search or filter."}</p>}
       {reviewGroups.map(([label,rows])=>{
         const timing=label==="Different months";
@@ -1312,7 +1383,7 @@ export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPrevie
             <ChevronDown size={15} className={"ml-auto "+(closed?"-rotate-90":"")}/>
           </button>}
           {!closed&&<>
-            <p className={"bg-stone-50 px-3 pb-3 text-stone-600 "+(activeIssue?"pt-3":"")}>{timing?timingSummary(rows,periods):label==="Credit / debit notes"?"Check the original invoice and adjustment amount for each note.":label==="Check cross-month details"?"Check each invoice and its tax details before treating this as timing alone.":label==="Invoice numbers differ"?"Check both numbers against the original invoice before confirming.":label==="Tally only"?"Check when the supplier reported these invoices.":label==="No Tally link"?"Check prior bookings before entering these invoices.":label==="Reverse charge"?"Verify the tax payment and credit records.":nextStep(rows[0]).label}</p>
+            {suggestion(rows)??<p className={"bg-stone-50 px-3 pb-3 text-stone-600 "+(activeIssue?"pt-3":"")}>{timing?timingSummary(rows,periods):label==="Credit / debit notes"?"Check the original invoice and adjustment amount for each note.":label==="Check cross-month details"?"Check each invoice and its tax details before treating this as timing alone.":label==="Invoice numbers differ"?"Check both numbers against the original invoice before confirming.":label==="Tally only"?"Check when the supplier reported these invoices.":label==="No Tally link"?"Check prior bookings before entering these invoices.":label==="Reverse charge"?"Verify the tax payment and credit records.":nextStep(rows[0]).label}</p>}
             <div className="flex items-center gap-3 border-t border-stone-200 px-3 py-2 text-stone-600">
               {!!eligible.length&&<input type="checkbox" className={checkClass} aria-label={"Select all eligible in "+label} ref={el=>{if(el)el.indeterminate=selectedCount>0&&!allChecked;}} checked={allChecked} onChange={e=>toggleRows(eligible,e.target.checked)}/>}
               <div className={grid+" flex-1 text-right"}>

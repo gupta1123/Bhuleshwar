@@ -152,6 +152,7 @@ export type GstDecision = { pairedWith?:string; decision: string; note: string |
 
 type MatchTolerance = {amount:number;percent:number};
 export type GstItem = {
+  previewSwap?:"confirmed"|"tally"|"supplier"|"separate";
   pairKey?:string;
   tolerance?:MatchTolerance;
   key: string; period: string; gstin: string; invoiceNo: string; invoiceDate: string; docType: string;

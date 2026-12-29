@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { supplierDirectory, requiredRuns } from "./gst-suppliers.ts";
+import { supplierSource, supplierDirectory, requiredRuns } from "./gst-suppliers.ts";
 const oct="2026-10", nov="2026-11";
 const row={gstin:"X",key:"X-invoice",period:oct,books:{period:oct},g2a:{period:nov},g2b:{period:nov}};
 const run=(id,periods,items)=>({run:{id,periods,totals:{suppliers:[]}},items});
@@ -22,4 +22,15 @@ test("newest saved month replaces older runs including when empty",()=>{
   assert.equal(supplierDirectory([newer,data]).tally,0);
   assert.equal(supplierDirectory([newer,data]).portal,1);
   assert.deepEqual(requiredRuns([newer.run,data.run,{id:"old",periods:[nov]}]).map(r=>r.id),["b","a"]);
+});
+
+test("source filters partition GSTINs for the selected months",()=>{
+  const sample=run("all",[oct,nov],[row,{...row,gstin:"Y",g2a:null,g2b:null},{...row,gstin:"Z",books:null,g2b:null}]);
+  for(const period of [oct,nov,undefined]){
+    const d=supplierDirectory([sample],period);
+    const counts=["both","books","portal"].map(key=>d.rows.filter(r=>supplierSource(r)===key).length);
+    assert.deepEqual(counts,[d.both,d.tally-d.both,d.portal-d.both]);
+    assert.equal(counts.reduce((a,b)=>a+b),d.rows.length);
+    assert.equal(supplierSource(d.rows[0]),period===oct?"books":period===nov?"portal":"both");
+  }
 });

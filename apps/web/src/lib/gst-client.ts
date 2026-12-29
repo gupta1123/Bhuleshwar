@@ -145,13 +145,14 @@ export function fmtDate(value: string | null | undefined) {
   return y && month ? `${d} ${month} ${y}` : s;
 }
 
-export type GstSide = { raw?: { partyAmount?:number; taxableValueVerified?:boolean; grandTotal?:number|null; voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
+export type GstSide = { raw?: { narration?: string; partyAmount?:number; taxableValueVerified?:boolean; grandTotal?:number|null; voucherDate?: string; baseReview?: {purchaseBase:number;costs:number[];candidate:number;reason:string} };
   baseEvidence?: "split"|"rounding"; skippedBooking?: {period:string;voucherNumber:string;partyName:string};
   relatedNotes?: {number:string;period:string;gst:number}[]; laterBooking?: GstSide; period?: string; rcm?: boolean; itcAvailable?: string; invoiceNo: string; invoiceDate: string; voucherNumber?: string; supplierName?: string; tax: GstTax } | null;
-export type GstDecision = { decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
+export type GstDecision = { pairedWith?:string; decision: string; note: string | null; decided_by_name: string | null; decided_at: string } | null;
 
 type MatchTolerance = {amount:number;percent:number};
 export type GstItem = {
+  pairKey?:string;
   tolerance?:MatchTolerance;
   key: string; period: string; gstin: string; invoiceNo: string; invoiceDate: string; docType: string;
   bucket: string; flags: string[]; reason: string; matchType: string | null; atRisk: number;

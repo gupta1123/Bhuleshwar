@@ -1,12 +1,12 @@
 "use client";
 
-import { supplierDirectory, requiredRuns, type SupplierSource } from "./gst-suppliers";
+import { supplierSource, supplierDirectory, requiredRuns, type SupplierSource } from "./gst-suppliers";
 import { documentBreakdown } from "./gst-figures";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Plug } from "lucide-react";
 import { ago, gstCall, inr, periodLabel, type GstRun, type GstScopeInput } from "@/lib/gst-client";
-import { supplierActions } from "./invoice-review";
+import { reviewPairs, supplierActions } from "./invoice-review";
 import { riskOf, SupplierPanel } from "./GstViews";
 import { ACTIONS_ENABLED, Alert, btn, btnPrimary, Empty, inputCls, Panel, Pill, td, th } from "./gst-ui";
 
@@ -24,7 +24,8 @@ function matchStatus(invoices: number, open: number, kind: "normal" | "shift" | 
 
 type Supplier = { gstin: string; legalName: string | null; tradeName: string | null; status: string; taxpayerType: string; verifiedAt: string; warning: string | null };
 
-export function SuppliersView({ active, latest, history, period, scope, onCount }: {
+export function SuppliersView({ active, latest, history, period, scope, onCount, onChanged, onPreview }: {
+  onChanged:()=>Promise<void>; onPreview?:import("./GstViews").PreviewDecision;
   onCount: (count:number|null)=>void;
   active: GstRun | null; latest: GstRun; history: {id:string;periods:string[]}[]; period:string; scope:GstScopeInput;
 }) {
@@ -62,17 +63,18 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
     return ()=>onCount(null);
   },[onCount,waiting,directory.rows.length]);
   const ranked = useMemo(()=>directory.rows.map(row=>{
-    const open = supplierActions(row.items,directory.periods);
+    const actions = supplierActions(row.items,directory.periods);
+    const pairs=reviewPairs(actions);
+    const open=actions.filter(i=>!i.g2b || !pairs.has(i));
     const claimed = documentBreakdown(row.books,"books").total / 100;
     const kind = !row.books.length ? row.items.some(i=>i.books || i.g2b?.laterBooking) ? "shift" : "notInTally"
       : row.books.every(i=>!i.books?.tax.total) ? "noGst" : "normal";
     return {...row, claimed, invoices:row.items.length, exceptions:open.length,
-      badge:matchStatus(row.items.length,open.length,kind),
-      atRisk:open.reduce((sum,i)=>sum+riskOf(i),0)};
+      badge:pairs.size ? {label:open.length+" to review",tone:"warn" as const} : matchStatus(row.items.length,open.length,kind),
+      hasPair:pairs.size>0, atRisk:actions.reduce((sum,i)=>sum+riskOf(i),0)};
   }).sort((a,b)=>b.atRisk-a.atRisk || b.claimed-a.claimed || a.gstin.localeCompare(b.gstin)),[directory]);
   const suppliers = ranked.filter(row => {
-    if (source === "both" && (!row.books.length || !row.portal.length)) return false;
-    if ((source === "books" || source === "portal") && !row[source].length) return false;
+    if (source !== "all" && supplierSource(row)!==source) return false;
     return [row.gstin,row.name,profiles[row.gstin]?.legalName,profiles[row.gstin]?.tradeName].join(" ").toLowerCase().includes(query.trim().toLowerCase());
   });
   const gstins = waiting ? "" : ranked.map(s=>s.gstin).join(",");
@@ -101,7 +103,18 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
   // Status checks are hidden while actions are off; a column of "Not checked" only adds noise.
   const showStatus = ACTIONS_ENABLED || Object.keys(profiles).length > 0;
   const rupees = (n: number) => inr(Math.round(n));
-  const filters = [["all","Unique GSTINs",ranked.length],["books","Tally",directory.tally],["portal","GST portal",directory.portal],["both","In both",directory.both]] as const;
+  const filters = [
+    ["all","All suppliers",ranked.length],
+    ["both","In both",directory.both],
+    ["books","Tally only",directory.tally-directory.both],
+    ["portal","GST portal only",directory.portal-directory.both],
+  ] as const;
+  const explanation = {
+    all:"Every GSTIN found in Tally or the GST portal.",
+    both:"Found in both sources. Individual invoices may still differ.",
+    books:"Recorded in Tally, missing from both GSTR-2A and GSTR-2B.",
+    portal:"Reported in GSTR-2A or GSTR-2B, missing from Tally.",
+  };
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -109,7 +122,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
           {[false,true].map(value=><button key={String(value)} aria-pressed={all===value}
             onClick={()=>{setAll(value);setOpenGstin(null);setSource("all");}}
             className={`rounded-md px-3 py-1.5 text-[13px] font-medium ${all===value?"bg-[#302a25] text-white":"text-stone-600 hover:bg-stone-100"}`}>
-            {value?"All suppliers":"This month"}</button>)}
+            {value?"All months":"This month"}</button>)}
         </div>
         <input type="search" className={inputCls+" w-full sm:max-w-[300px]"} value={query}
           onChange={e=>setQuery(e.target.value)} aria-label="Search suppliers" placeholder="Search supplier or GSTIN" />
@@ -123,9 +136,9 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
             <span className="block text-xs font-medium">{label}</span><span className="mt-1 block text-xl font-semibold tabular-nums">{count}</span>
           </button>)}
         </div>
-        <p className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">
+        <p aria-live="polite" className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">
           {all ? <span title={directory.periods.map(periodLabel).join(", ")}>{directory.periods.length} reconciled {directory.periods.length===1?"month":"months"}</span> : periodLabel(period)}
-          {" · "}GST portal includes GSTR-2A and 2B. Each GSTIN counts once per list.
+          {" · "}{explanation[source]}
         </p>
       </div>
       {!suppliers.length ? <p className="rounded-xl border bg-white p-5 text-sm text-stone-600">{query ? "No suppliers match your search." : "No suppliers in this selection."}</p> : <>
@@ -145,7 +158,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
                   className="h-[52px] cursor-pointer border-b border-[#ece6dc] hover:bg-[rgba(237,230,217,0.42)] focus:bg-[rgba(237,230,217,0.42)] focus:outline-none">
                   <td className={td}><span className="block min-w-[220px] max-w-[40ch] whitespace-normal break-words leading-snug text-[12.5px] font-medium text-[#1a1a1a]">{(s.name && s.name.toUpperCase() !== s.gstin.toUpperCase() ? s.name : "") || profile?.legalName || <span className="italic text-[#6b6157]">Name unavailable</span>}</span><span className="font-mono text-[11.5px] text-[#6b6157]">{s.gstin}</span></td>
                   <td className={`${td} text-right tabular-nums`}>{s.invoices}</td><td className={`${td} text-right tabular-nums`}>{s.exceptions}</td><td className={`${td} text-right tabular-nums`}>{s.books.length ? rupees(s.claimed) : "—"}</td>
-                  <td className={`${td} text-right font-semibold tabular-nums ${s.atRisk ? "text-[#991b1b]" : "text-[#b5a99a]"}`}>{s.atRisk >= 1 ? rupees(s.atRisk) : "—"}</td>
+                  <td className={`${td} text-right font-semibold tabular-nums ${s.hasPair ? "text-stone-700" : s.atRisk ? "text-[#991b1b]" : "text-[#b5a99a]"}`}>{s.atRisk >= 1 ? rupees(s.atRisk) : "—"}</td>
                   <td className={td}><Pill tone={s.badge.tone}>{s.badge.label}</Pill></td>
                   {showStatus && <td className={td} onClick={(e) => e.stopPropagation()}>
                     {profile ? (
@@ -171,7 +184,9 @@ export function SuppliersView({ active, latest, history, period, scope, onCount 
         const at = suppliers.findIndex((x) => x.gstin === openGstin);
         if (at < 0) return null;
         const cur = suppliers[at];
-        return <SupplierPanel run={{...latest,items:cur.items,run:{...latest.run,periods:directory.periods}}} gstin={cur.gstin} badge={cur.badge} onClose={() => setOpenGstin(null)}
+        return <SupplierPanel key={cur.gstin} scope={scope} onChanged={onChanged} onPreview={onPreview}
+          run={{...(all?latest:active!),items:cur.items,run:{...(all?latest:active!).run,periods:directory.periods}}}
+          historyOnly={all || active?.run.id!==latest.run.id} gstin={cur.gstin} onClose={() => setOpenGstin(null)}
           onStep={{ pos: at + 1, total: suppliers.length, go: (d) => setOpenGstin(suppliers[at + d]?.gstin ?? openGstin) }} />;
       })()}
       </>}

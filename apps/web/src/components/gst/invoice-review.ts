@@ -166,3 +166,110 @@ export function rateConflict(side:GstSide, lines:{ledger:string}[]) {
     return !!m && Number(m[2])*(m[1].toLowerCase()==="igst"?1:2)!==rates[0].rate;
   });
 }
+
+// Group only reciprocal, server-validated notes. Keep the source rows unchanged.
+export function reviewPairs(items:GstItem[]) {
+  const byKey=new Map(items.map(i=>[i.key,i]));
+  const pairs=new Map<GstItem,GstItem>();
+  for(const a of items) {
+    const b=a.pairKey && byKey.get(a.pairKey);
+    if(!b || a===b || b.pairKey!==a.key || !a.books || !b.g2b || a.period!==b.period ||
+        a.gstin!==b.gstin || a.docType!==b.docType || !["inv","crn"].includes(a.docType)) continue;
+    if(![a,b].every(i=>!i.decision || i.decision.decision==="reopen") &&
+       !(a.decision?.pairedWith===b.key && b.decision?.pairedWith===a.key)) continue;
+    pairs.set(a,b);
+    pairs.set(b,a);
+  }
+  return pairs;
+}
+
+// A timing-only summary must never hide an independent exception.
+export function timingOnly(i:GstItem) {
+  const b=i.g2b, a=i.books ?? b?.laterBooking;
+  if(i.bucket!=="periodShift" || i.docType!=="inv" || i.matchType!=="exact" ||
+    !a?.period || !b?.period || a.period===b.period || !a.invoiceDate ||
+    a.invoiceDate!==b.invoiceDate || !a.invoiceNo || a.invoiceNo!==b.invoiceNo ||
+    !i.gstin || i.flags.length || b.itcAvailable!=="Y" || b.skippedBooking ||
+    a.relatedNotes?.length || b.relatedNotes?.length || uncertainBase(a)) return false;
+  if(i.g2a && (i.g2a.invoiceDate!==b.invoiceDate || i.g2a.invoiceNo!==b.invoiceNo ||
+    (["taxable","cgst","sgst","igst","cess"] as const).some(k=>i.g2a!.tax[k]!==b.tax[k]))) return false;
+  return issueTypes(i).every(type=>type==="Different month");
+}
+
+export function invoiceComparison(i:GstItem, partner?:GstItem) {
+  const a=i.books ?? partner?.books, b=i.g2b ?? partner?.g2b;
+  if(i.docType!=="inv" || (!partner && (i.matchType!=="fuzzy" || i.bucket!=="valueDiff")) ||
+    !a || !b || i.flags.some(f=>f!=="fuzzy") || !i.gstin || !a.invoiceNo || !b.invoiceNo ||
+    a.invoiceNo===b.invoiceNo || !a.invoiceDate || a.invoiceDate!==b.invoiceDate ||
+    a.period!==b.period || a.rcm || b.rcm || b.skippedBooking || a.relatedNotes?.length ||
+    uncertainBase(a) || !a.tax.taxable || a.tax.taxable!==b.tax.taxable ||
+    (["cgst","sgst","igst","cess"] as const).some(k=>exceedsTolerance(i,a.tax[k],b.tax[k]))) return;
+  return {a,b};
+}
+
+// Preserve separators and leading zeroes. Highlight both positions of a transposition.
+export function referenceDiff(a:string,b:string) {
+  let start=0,end=0;
+  while(start<a.length && a[start]===b[start]) start++;
+  while(end<Math.min(a.length,b.length)-start && a[a.length-end-1]===b[b.length-end-1]) end++;
+  const x=a.slice(start,a.length-end), y=b.slice(start,b.length-end);
+  const longer=a.length>b.length?a:b, shorter=a.length>b.length?b:a;
+  let title="Invoice numbers differ";
+  if(shorter && longer.endsWith(shorter) && /[-/ ]$/.test(longer.slice(0,-shorter.length))) {
+    title=longer===a?"Prefix missing in GSTR-2B":"Prefix missing in Tally";
+    start=0; end=shorter.length;
+  } else if((!x || !y) && /^0+$/.test(x+y) && !/\d/.test(a[start-1]??"") && /\d/.test(a[a.length-end]??"")) title="Extra leading zero";
+  else if(/^\d$/.test(x) && /^\d$/.test(y)) title="One digit differs";
+  else if(/^\d{2}$/.test(x) && x===y[1]+y[0] && y.length===2) title="Possible digit swap";
+  // Keep shared digits unmarked when a zero and a separator both changed.
+  let shared="";
+  if(title==="Invoice numbers differ" && x.length<=128 && y.length<=128)
+    for(let i=0;i<x.length;i++) for(let j=i+shared.length+1;j<=x.length;j++){
+      const part=x.slice(i,j);
+      if(!y.includes(part)) break;
+      shared=part;
+    }
+  const parts=(v:string)=>{
+    const middle=v.slice(start,v.length-end);
+    const at=middle.indexOf(shared);
+    const changes=shared.length>1 ? [middle.slice(0,at),shared,middle.slice(at+shared.length)] : [middle];
+    return [v.slice(0,start),...changes,v.slice(v.length-end)];
+  };
+  return {title,left:parts(a),right:parts(b)};
+}
+
+export const reviewCategories = [
+  ["check","Discrepancies & missing records"],
+  ["rcm","Reverse charge"],
+  ["timing","Different reporting months"],
+] as const;
+
+export function recordCounts(items:GstItem[]) {
+  const counts={matched:0,done:0,hold:0,check:0,rcm:0,timing:0};
+  for(const item of items) counts[reviewQueue(item)]++;
+  return {...counts,all:items.length,needs:counts.check+counts.rcm+counts.timing};
+}
+
+// Build the menu from the status scope before applying search or an issue.
+// Overview and Summary shortcuts select these same options.
+export function issueMenu(scope:GstItem[], issues:Map<GstItem,string[]>, needs:boolean,
+  matches:(item:GstItem,id:string)=>boolean) {
+  const categories: [string,string][] = needs ? reviewCategories.map(([id,label])=>[id,label]) : [];
+  const shortcuts:[string,string][]=[
+    ["g:chase","Unlinked Tally records"],["cross","Cross-month links"],["double","Possible doubled taxable value"],
+  ];
+  const present=([id]:[string,string])=>scope.some(i=>matches(i,id));
+  const labels=Array.from(new Set(scope.flatMap(i=>issues.get(i)??[]))).sort();
+  const details:[string,string][]=[];
+  for(const label of labels) {
+    const id="status:"+label;
+    const category=label==="Reverse charge"?"rcm":label==="Different month"?"timing":null;
+    if(needs && category && scope.every(i=>matches(i,category)===matches(i,id))) continue;
+    details.push([id,needs && category ? label+" (all flags)" : label]);
+  }
+  return [
+    {label:"Review categories",options:categories.filter(present)},
+    {label:"Issue types",options:details},
+    {label:"Additional checks",options:shortcuts.filter(present)},
+  ].filter(g=>g.options.length);
+}

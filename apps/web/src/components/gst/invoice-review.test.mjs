@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {supplierActions,rateSource,portalRates,rateConflict,needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
+import {issueMenu,supplierActions,rateSource,portalRates,rateConflict,needsReview,issueTypes,invoiceValue,possibleReferences, relatedReports, gstMagnitude, reviewQueue, uncertainBase} from "./invoice-review.ts";
 test("supplier review actions exclude other periods, holds and decisions",()=>{
  const a={period:"2026-10",bucket:"periodShift"};
  const b={...a,period:"2026-11"};
@@ -118,4 +118,53 @@ test("compare explicit GST ledger labels only with a single portal rate",()=>{
   assert.ok(!rateConflict(portal,[{ledger:"Input SGST @2.5%"}]));
   assert.ok(!rateConflict(null,lines));
   assert.ok(!rateConflict({raw:{itms:[...portal.raw.itms,...portal.raw.itms]}},lines));
+});
+
+import {timingOnly} from "./invoice-review.ts";
+test("compact month comparison only for verified timing-only matches",()=>{
+ const book={period:"2026-09",invoiceNo:"2950",invoiceDate:"2026-09-06",tax:{taxable:1783372,cgst:0,sgst:0,igst:321007,cess:0}};
+ const portal={...book,period:"2026-10",itcAvailable:"Y",tax:{...book.tax,igst:321006.96},laterBooking:book};
+ const i={bucket:"periodShift",gstin:"22AAHCS7999A1Z5",docType:"inv",matchType:"exact",flags:[],g2b:portal};
+ assert.equal(timingOnly(i),true);
+ for(const change of [{itcAvailable:"N"},{invoiceDate:"2026-09-08"},{tax:{...book.tax,igst:321010}},
+   {laterBooking:{...book,raw:{taxableValueVerified:false}}},{laterBooking:{...book,period:portal.period}}])
+   assert.equal(timingOnly({...i,g2b:{...portal,...change}}),false);
+ assert.equal(timingOnly({...i,flags:["amended"]}),false);
+});
+import {referenceDiff} from './invoice-review.ts';
+test('reference comparison keeps the original numbers and isolates differences',()=>{
+ for(const [a,b,title,marks] of [
+ ['VI26Y-05364','VI26Y-05634','Possible digit swap',['36','63']],
+ ['SSS26-27/64','64','Prefix missing in GSTR-2B',['SSS26-27/']],
+ ['881','JK/26-27/881','Prefix missing in Tally',['JK/26-27/']],
+ ['NOV01668','NOV1668','Extra leading zero',['0']],
+ ['262706600221','262706000221','One digit differs',['6','0']],
+ ['NOV01654/2627','NOV1654A2627','Invoice numbers differ',['0','/','A']]]){
+ const d=referenceDiff(a,b);
+ assert.equal(d.title,title);
+ assert.equal(d.left.join(''),a);assert.equal(d.right.join(''),b);
+ assert.deepEqual([d.left,d.right].flatMap(parts=>parts.filter((v,i)=>v && i%2)),marks);
+ }
+});
+
+import {recordCounts} from "./invoice-review.ts";
+test("overview and invoice filters partition records after decisions",()=>{
+ const rows=[{bucket:"matched"},{bucket:"booksOnly"},{bucket:"portalOnly",g2b:{rcm:true}},
+   {bucket:"periodShift"},{bucket:"periodShift",decision:{decision:"hold"}},
+   {bucket:"booksOnly",decision:{decision:"accept"}}];
+ const counts=recordCounts(rows);
+ assert.deepEqual(counts,{all:6,matched:1,needs:3,check:1,rcm:1,timing:1,hold:1,done:1});
+ assert.equal(counts.needs,rows.filter(needsReview).length);
+ assert.equal(counts.all,counts.matched+counts.needs+counts.hold+counts.done);
+});
+
+test("Invoices offers Overview categories before any selection and avoids duplicate flags",()=>{
+ const scope=[{bucket:"booksOnly"},{bucket:"portalOnly",g2b:{rcm:true}},{bucket:"periodShift"}];
+ const issues=new Map([[scope[0],["Check invoice no."]],[scope[1],["Reverse charge"]],[scope[2],["Different month"]]]);
+ const matches=(row,id)=>id.startsWith("status:") ? issues.get(row).includes(id.slice(7))
+   : id==="cross" ? row===scope[2] : id==="g:chase" ? row===scope[0] : reviewQueue(row)===id;
+ const ids=()=>issueMenu(scope,issues,true,matches).flatMap(group=>group.options.map(([id])=>id));
+ assert.deepEqual(ids(),["check","rcm","timing","status:Check invoice no.","g:chase","cross"]);
+ issues.get(scope[0]).push("Reverse charge");
+ assert.ok(ids().includes("status:Reverse charge"));
 });

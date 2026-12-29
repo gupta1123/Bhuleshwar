@@ -4,13 +4,14 @@ import { SupplierEvidence } from "./SupplierEvidence";
 import { CalculationDetails } from "./CalculationDetails";
 import { sourceFigures, documentTax, monthlyItems } from "./gst-figures";
 import "./invoices.css";
+import "./review-summary.css";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUpDown, CalendarDays, ChevronDown, BookOpen, ArrowRight, Check, ChevronLeft, ChevronRight, ClipboardCheck, Copy, Info, Scale, Search, SlidersHorizontal, ChartNoAxesColumn } from "lucide-react";
+import { ArrowDown, ArrowUpDown, CalendarDays, ChevronDown, ArrowRight, Check, ChevronLeft, ChevronRight, ClipboardCheck, Copy, Info, Scale, Search, SlidersHorizontal, ChartNoAxesColumn } from "lucide-react";
 import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
-import { exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
+import { issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
@@ -25,7 +26,7 @@ const GROUPS: Group[] = [
   { id: "g:chase", label: "Missing in GSTR-2B", hint: "No corresponding 2B record in the selected period", buckets: ["booksOnly", "rule37A"], tone: "bad", dot: "#dd9a95" },
   { id: "g:books", label: "Check Tally bookings", hint: "Check unlinked entries, possible duplicates and credit restrictions", buckets: ["ineligible", "duplicate", "portalOnly", "reopened"], tone: "info", dot: "#8fc0e0" },
   { id: "g:amounts", label: "Document differences", hint: "Compare references, amounts, dates and adjustments", buckets: ["valueDiff"], tone: "warn", dot: "#e3b667" },
-  { id: "g:timing", label: "Different reporting month", hint: "The supplier filed it in another month", buckets: ["periodShift"], tone: "stone", dot: "#b8ac9a" },
+  { id: "g:timing", label: "Different reporting month", hint: "Tally and GSTR-2B show different months", buckets: ["periodShift"], tone: "stone", dot: "#b8ac9a" },
 ];
 const groupOf = (bucket: string) => GROUPS.find((g) => g.buckets.includes(bucket));
 export const isDecided = (item: GstItem) => ["accept", "reject"].includes(item.decision?.decision ?? "");
@@ -82,7 +83,7 @@ function statusLead(item: GstItem) {
   if (isDateOnly(item)) return "The invoice dates differ. Compare both dates with the original invoice.";
   if (item.bucket === "portalOnly") {
     if (!item.g2b) return "Found in the provisional GSTR-2A only. Check the relevant GSTR-2B and other booking periods.";
-    if (item.g2b.rcm) return "Compare reverse charge entries with the tax liability, payment and credit records.";
+    if (item.g2b.rcm) return "GSTR-2B marks this invoice as reverse charge. Payment and ITC are unverified.";
     if (item.docType === "crn") return "Check the original purchase and any adjustment already recorded.";
     return "No corresponding purchase was linked in the selected Tally records. Check other months before booking.";
   }
@@ -235,56 +236,40 @@ export function OverviewView({ run, skipped, wholeRun, onOpen, onRun }: { run: G
   const in2B = figures.portal.total/100;
   const in3B = figures.return3B ? figures.return3B.net/100 : undefined;
   const linked = items.filter(i => i.books && i.g2b);
-  const passed = linked.filter(i => i.bucket === "matched").length;
+  const counts=recordCounts(items);
   const books = items.filter(i => i.books);
   const cross = linked.filter(crossMonth).length;
   const open = items.filter(needsReview);
   const tests = items.filter(isTestEntry).length;
-  const segments = [
-    { label: "Matched", count: passed, color: "#157058" },
-    { label: "Linked for review", count: linked.length - passed, color: "#dfad54" },
-    { label: "No 2B link", count: books.length - linked.length, color: "#adb5bd" },
-  ];
-  const rowsFor = (id: string) => open.filter(i => groupOf(i.bucket)?.id === id);
-  const amounts = rowsFor("g:amounts");
-  const unlinked = rowsFor("g:chase");
-  const entries = rowsFor("g:books");
-  const timing = rowsFor("g:timing");
-  const portalGroups = new Map<string, number>();
-  for (const i of entries) {
-    const label = !i.g2b ? "2A only" : i.docType === "crn" ? "credit notes" : i.g2b.rcm ? "reverse charge" : i.docType === "inv" ? "invoices" : "other documents";
-    portalGroups.set(label, (portalGroups.get(label) ?? 0) + 1);
-  }
-  const taxable = amounts.filter(taxableDiff).length;
-  const earlier = unlinked.filter(i => i.books?.invoiceDate && i.books.invoiceDate.slice(0,7) < i.period).length;
-  const tasks = [
-    { id: "g:amounts", icon: Scale, tint: "bg-[#fff3dc] text-[#935907]", count: amounts.length,
-      title: taxable && taxable === amounts.length ? "Verify imported taxable values" : "Compare amounts and dates",
-      hint: taxable ? `${taxable} taxable values differ. Check the import before editing Tally.` : "Compare each tax component and the original document date." },
-    { id: "g:chase", icon: CalendarDays, tint: "bg-[#edf3fb] text-[#385c8b]", count: unlinked.length,
-      title: "Check reporting periods", hint: earlier ? `${earlier} records have earlier dates. Check prior returns first.` : "Check other return periods and amendments before contacting suppliers." },
-    { id: "g:books", icon: BookOpen, tint: "bg-[#e6f4ee] text-[#18614f]", count: entries.length,
-      title: "Check for existing bookings", hint: entries.every(i => i.bucket === "portalOnly") ? Array.from(portalGroups, ([label, n]) => ({label,n})).sort((a,b) => b.n-a.n).map(({label,n}) => `${n} ${label}`).join(" · ") : "Check prior bookings, adjustments and eligibility." },
-    { id: "g:timing", icon: CalendarDays, tint: "bg-stone-100 text-stone-600", count: timing.length,
-      title: "Compare months", hint: "The booking and reporting months differ." },
-  ].filter(t => t.count);
+  const unlinked=open.filter(i=>groupOf(i.bucket)?.id==="g:chase");
+  const coverage=books.length ? 100*linked.length/books.length : 0;
   return (
     <div className="space-y-4 pb-10 text-[#242922] tabular-nums">
-      <section className={`${card} overflow-hidden`}>
+      <section aria-label="Reconciliation status" className={card+" overflow-hidden"}>
+        <div className="grid grid-cols-3 divide-x divide-stone-200">
+          {([["all","Total records","text-stone-900"],["matched","Matched","text-emerald-800"],["needs","Needs review",counts.needs?"text-amber-800":"text-stone-900"]] as const).map(([id,label,color])=>
+            <button type="button" key={id} onClick={()=>onOpen(id)} className="group min-w-0 px-2 py-4 text-left hover:bg-stone-50 sm:px-6 sm:py-5">
+              <span className="flex items-center justify-between gap-1 text-[11px] font-medium text-stone-600 sm:text-[13px]">{label}<ChevronRight className="hidden size-4 text-stone-400 group-hover:text-stone-800 sm:block"/></span>
+              <strong className={"mt-1 block text-2xl font-semibold tracking-tight sm:text-[32px] "+color}>{counts[id]}</strong>
+            </button>)}
+        </div>
+        {(counts.hold>0 || counts.done>0) && <div className="flex gap-5 border-t border-stone-100 px-4 py-2 sm:px-6">
+          {counts.hold>0 && <button className={overviewLink} onClick={()=>onOpen("hold")}>On hold · {counts.hold}<ChevronRight size={14}/></button>}
+          {counts.done>0 && <button className={overviewLink} onClick={()=>onOpen("done")}>Reviewed · {counts.done}<ChevronRight size={14}/></button>}
+        </div>}
+      </section>
+      <section className={card+" overflow-hidden"}>
         <div className="grid md:grid-cols-2">
-          <div className="min-w-0 p-5 sm:p-6">
-            <h2 className="text-[15px] font-semibold">Tally records linked to GSTR-2B</h2>
-            <div className="mt-3 flex flex-wrap items-baseline gap-x-3">
-              <strong className="text-[38px] font-semibold leading-tight tracking-tight">{books.length ? (100*linked.length/books.length).toFixed(1)+"%" : "—"}</strong>
-              <span className="text-sm text-stone-600">{linked.length} of {books.length} records</span>
-            </div>
-            <div aria-hidden className="mt-4 flex h-3 gap-0.5 overflow-hidden rounded bg-stone-100">
-              {segments.filter(s => s.count).map(s => <div key={s.label} style={{flex: s.count, background: s.color}} />)}
-            </div>
-            <div className="mt-3 flex flex-wrap justify-between gap-2 text-[12px] text-stone-600">
-              {segments.map(s => <span key={s.label} className="flex items-center gap-1.5"><i className="size-2 rounded-sm" style={{background:s.color}}/><b className="text-stone-900">{s.count}</b>{s.label}</span>)}
-            </div>
-            {cross > 0 && <button className={overviewLink+" mt-3"} onClick={()=>onOpen("cross")}>{cross} linked to another GSTR-2B month <ArrowRight className="size-4"/></button>}
+          <div className="min-w-0 p-4 sm:p-6">
+            <h2 className="mb-2 text-[15px] font-semibold">What needs attention</h2>
+            {counts.needs ? <div className="divide-y divide-stone-100">
+              {reviewCategories.map(([id,title])=>counts[id]>0 &&
+                <button type="button" key={id} onClick={()=>onOpen(id)} className="group flex w-full items-center gap-2 py-3 text-left text-[13px] hover:text-emerald-800">
+                  <span className="mr-auto">{title}</span>
+                  <strong className="text-[15px] font-semibold">{counts[id]}</strong>
+                  <ChevronRight className="size-4 text-stone-400 group-hover:text-emerald-800"/>
+                </button>)}
+            </div> : <p className="mt-4 text-sm text-stone-600">{counts.hold?"Only held records remain.":"No records need review."}</p>}
           </div>
           <div className="min-w-0 border-t border-stone-200 bg-[#fafaf7] p-5 sm:p-6 md:border-l md:border-t-0">
             <h2 className="mb-3 text-[15px] font-semibold">GST amounts by source</h2>
@@ -300,17 +285,18 @@ export function OverviewView({ run, skipped, wholeRun, onOpen, onRun }: { run: G
         <CalculationDetails key={run.run.periods.join()} figures={figures} run={run} wholeRun={wholeRun}
           onCross={()=>onOpen("cross")}/>
       </section>
-      <section className={`${card} overflow-hidden`}>
-        <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-6">
-          <h2 className="text-[16px] font-semibold tracking-tight">{open.length ? "Review priorities" : "No open reviews"}</h2>
-          {open.length > 0 && <button className={overviewLink} onClick={()=>onOpen("needs")}>View all {open.length} records <ArrowRight className="size-4"/></button>}
-        </header>
-        {tasks.map(t => <button key={t.id} onClick={()=>onOpen(t.id)} className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-2 border-t border-stone-100 px-4 py-3 text-left hover:bg-[#fafaf7] sm:gap-4 sm:px-6">
-          <span className={`grid size-9 place-items-center rounded-lg ${t.tint}`}><t.icon className="size-[18px]"/></span>
-          <span><span className="block text-[13.5px] font-semibold">{t.title}</span><span className="mt-0.5 block text-[12.5px] leading-relaxed text-stone-600">{t.hint}</span></span>
-          <span className="text-sm font-semibold">{t.count}<span className="hidden text-[12px] font-normal text-stone-500 sm:inline"> records</span></span>
-          <ChevronRight className="size-4 text-stone-500"/>
-        </button>)}
+      <section className={card+" p-4 sm:px-6"}>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <h2 className="font-medium">Tally records linked to GSTR-2B</h2>
+          <strong className="text-base font-semibold">{books.length?coverage.toFixed(1)+"%":"—"}</strong>
+        </div>
+        {books.length>0 && <div className="my-2 h-1.5 overflow-hidden rounded-full bg-stone-100" aria-hidden>
+          <div className="h-full rounded-full bg-emerald-700" style={{width:coverage+"%"}}/>
+        </div>}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600">
+          <span>{books.length ? linked.length+" of "+books.length+" linked · "+(books.length-linked.length)+" unlinked" : "No Tally records this month"}</span>
+          {cross>0 && <button className={overviewLink} onClick={()=>onOpen("cross")}>{cross} linked to another GSTR-2B month <ArrowRight className="size-4"/></button>}
+        </div>
       </section>
       <UnlinkedSuppliers items={unlinked} onOpen={onOpen} />
       {(skipped > 0 || tests > 0) && (
@@ -323,7 +309,7 @@ export function OverviewView({ run, skipped, wholeRun, onOpen, onRun }: { run: G
   );
 }
 
-const TONE_EDGE_COLOR: Record<Tone, string> = { ok: "border-l-[#34a172]", warn: "border-l-[#d9a23b]", bad: "border-l-[#c4504a]", info: "border-l-[#3b8fc4]", stone: "border-l-[#b8ac9a]" };
+
 
 // ------------------------------------------------------------------- compare
 const money = (n: number | undefined) => (n === undefined ? "—" : `₹${Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -331,45 +317,41 @@ const sameDate = (a?: string, b?: string) => !a || !b || fmtDate(a) === fmtDate(
 type Side = NonNullable<GstSide>;
 const ROWS: { label: string; get: (s: Side) => number; total?: boolean; optional?: boolean }[] = [
   { label: "Taxable value", get: (s) => s.tax.taxable },
-  { label: "CGST", get: (s) => s.tax.cgst },
-  { label: "SGST", get: (s) => s.tax.sgst },
-  { label: "IGST", get: (s) => s.tax.igst },
+  { label: "CGST", get: (s) => s.tax.cgst, optional: true },
+  { label: "SGST", get: (s) => s.tax.sgst, optional: true },
+  { label: "IGST", get: (s) => s.tax.igst, optional: true },
   { label: "Cess", get: (s) => s.tax.cess, optional: true },
   { label: "Total GST", get: (s) => s.tax.cgst + s.tax.sgst + s.tax.igst + s.tax.cess, total: true },
 ];
 
-// Tally against the supplier's filing. Whatever differs is coloured and listed above the grid,
-// so the reader never has to compare numbers by eye.
-function CompareGrid({ item: original }: { item: GstItem }) {
+// Keep supporting evidence separate from the amounts already shown above.
+function ReviewEvidence({ item: original, explanation }: { item: GstItem; explanation?: string }) {
   const item = original.g2b?.laterBooking ? {...original,books:original.g2b.laterBooking} : original;
   const portal = item.g2b ?? item.g2a;
   const base = item.books?.raw?.baseReview;
   const rate = rateSource(item);
   const rates = portalRates(rate.side);
   const portalName = item.g2b ? "GSTR-2B" : "GSTR-2A";
-  const differs = (a?: number, b?: number) => a !== undefined && b !== undefined && Math.abs(a - b) >= 0.005;
-  // 2A is only worth a column when it tells a different story from 2B.
-  const a2Differs = !!item.g2b && !!item.g2a && (!sameDate(item.g2b.invoiceDate, item.g2a.invoiceDate) || ROWS.some((r) => differs(r.get(item.g2b!), r.get(item.g2a!))));
-  // When only 2A has it, show the empty 2B column too: that gap is the whole problem.
-  const cols: [string, GstSide][] = item.g2b
-    ? [["Tally", item.books], ["GSTR-2B", item.g2b], ...(a2Differs ? [["GSTR-2A", item.g2a] as [string, GstSide]] : [])]
-    : [["Tally", item.books], ["GSTR-2B", null], ...(item.g2a ? [["GSTR-2A", item.g2a] as [string, GstSide]] : [])];
-  const both = !!item.books && !!portal;
   const times = timesBooked(item);
-  const valueOf = (name: string, side: Side, r: (typeof ROWS)[number]) =>
-    name==="Tally" && r.label==="Taxable value" && uncertainBase(side) ? undefined : r.get(side) * (name === "Tally" ? times : 1);
-  const rows = ROWS.filter((r) => !r.optional || cols.some(([, s]) => s && r.get(s) > 0));
-  // The matching rules test each GST component separately, even for the total row.
-  const componentAlert = !!item.books && !!portal && (["cgst","sgst","igst","cess"] as const).some(
-    key => exceedsTolerance(item, item.books!.tax[key]*times, portal.tax[key])
-  );
-  const amountAlert = (total:boolean | undefined, a?:number, b?:number) =>
-    a!==undefined && b!==undefined && (total ? componentAlert : exceedsTolerance(item,a,b));
-  const dateDiff = both && !sameDate(item.books!.invoiceDate, portal!.invoiceDate);
-  const grid = { gridTemplateColumns: `112px repeat(${cols.length}, minmax(145px,1fr))${both ? " minmax(145px,0.9fr)" : ""}` };
-  const cell = "px-3 py-2";
+  const book=item.books, twoA=item.g2a, twoB=item.g2b;
+  const extra2A=twoA && (!twoB || twoA.invoiceNo!==twoB.invoiceNo ||
+    twoA.invoiceDate!==twoB.invoiceDate || ROWS.some(r=>delta(r.get(twoA),r.get(twoB))!==0));
+  const differences=book && portal ? ROWS.flatMap(r=>{
+    if(r.label==="Taxable value" && uncertainBase(book)) return [];
+    const gap=delta(r.get(book)*times,r.get(portal));
+    return gap ? [r.label+" "+deltaText(gap)] : [];
+  }) : [];
+  const otherRefs=([["Tally",book],[portalName,portal]] as const).flatMap(([name,side])=>
+    side && (side.invoiceNo!==item.invoiceNo || !sameDate(side.invoiceDate,item.invoiceDate))
+      ? [name+" · "+side.invoiceNo+" · "+fmtDate(side.invoiceDate)] : []);
+  if(!book && !extra2A && !otherRefs.length && !explanation) return null;
   return (
-    <div>
+    <details className="review-evidence">
+      <summary><ChevronRight size={15}/>Supporting details</summary>
+      {explanation && <p>{explanation}</p>}
+      {otherRefs.map(ref=><p key={ref}>{ref}</p>)}
+      {book && times>1 && <p>{times} bookings · {andList(dupVouchers(item))}</p>}
+      {book && times===1 && book.voucherNumber && book.voucherNumber!==book.invoiceNo && <p>Voucher {book.voucherNumber}</p>}
       {item.books && <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-600">
         <span>Booked in Tally · {bookingDate(item.books)}</span>
         {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
@@ -388,70 +370,235 @@ function CompareGrid({ item: original }: { item: GstItem }) {
         {!item.books?.baseEvidence && <p>Confirm taxable charges and GST rates on the original invoice.</p>}
       </div>}
       {crossMonth(item) && <p className="mb-2 text-[13px] font-medium text-[#15614f]">Linked to {periodLabel(item.g2b!.period!)} GSTR-2B · Booked in {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} Tally</p>}
-      <div className="space-y-2 text-[13px] sm:hidden">
-        {cols.map(([name,side])=><div key={name} className="flex flex-wrap justify-between gap-x-3 rounded-lg bg-stone-50 px-3 py-2">
-          <strong>{name}</strong>
-          {side ? <div className="min-w-0 break-all text-right">
-            <p>{side.invoiceNo} · {fmtDate(side.invoiceDate)}</p>
-            {name==="Tally" && times>1 && <p>{times} bookings · {andList(dupVouchers(item))}</p>}
-            {name==="Tally" && times===1 && side.voucherNumber && side.voucherNumber!==side.invoiceNo && <p>Voucher {side.voucherNumber}</p>}
-          </div> : <span>Not linked</span>}
-        </div>)}
-        {rows.map(r=>{
-          const base=item.books ? valueOf("Tally",item.books,r) : undefined;
-          const other=portal ? r.get(portal) : undefined;
-          if (r.label!=="Taxable value" && !r.total && !cols.some(([,s])=>s && r.get(s)!==0)) return null;
-          return <div key={r.label} className="border-t border-stone-200 py-2 tabular-nums">
-            <div className="mb-1 flex flex-wrap justify-between font-semibold">
-              <span>{r.label}</span>
-              {base!==undefined && other!==undefined && <span className={amountAlert(r.total,base,other) ? "text-amber-900" : "text-stone-600"}>{deltaText(delta(base,other))}</span>}
-            </div>
-            {cols.map(([name,s])=>s && <div key={name} className="flex justify-between text-stone-600"><span>{name}</span><span>{valueOf(name,s,r)===undefined ? "Unverified" : money(valueOf(name,s,r))}</span></div>)}
-          </div>;
-        })}
-        {both && <p className="text-xs text-stone-500">Difference = Tally − {portalName}</p>}
-      </div>
-      <div className="hidden sm:block overflow-x-auto rounded-[10px] border border-[#ece6dc] text-[12.5px] tabular-nums">
-        <div className="grid bg-[#f7f4ef] text-[12px] font-semibold text-[#3d3530]" style={grid}>
-          <div className={`${cell} border-b border-[#e0d8cc]`} />
-          {cols.map(([name, side]) => <div key={name} className={`${cell} border-b border-l border-[#e0d8cc] text-right ${side ? "" : "text-[#b5a99a]"}`}>{side ? (name === "Tally" && times > 1 ? `Tally (booked ${times}×)` : name) : `${name} · No link`}</div>)}
-          {both && <div className={`${cell} border-b border-l border-[#e0d8cc] text-right`} title={`Tally minus ${portalName}. Plus means the Tally amount is higher.`}>Difference<span className="block text-[11.5px] font-normal text-[#6b6157]">(Tally − {portalName.replace("GSTR-", "")})</span></div>}
-        </div>
-        <div className="grid border-b border-[#ece6dc]" style={grid}>
-          <div className={`${cell} text-[#6b6157]`}>Document</div>
-          {cols.map(([name, side]) => (
-            <div key={name} className={`${cell} text-right`}>{side ? <>
-              <div className="break-all text-[#1a1a1a]">{side.invoiceNo}</div>
-              <div className={name !== "Tally" && dateDiff ? "font-semibold text-[#991b1b]" : "text-[#6b6157]"}>{fmtDate(side.invoiceDate)}</div>
-              {name === "Tally" && (times > 1 && dupVouchers(item).length > 1
-                ? <div className="font-semibold text-[#991b1b]">Vouchers {andList(dupVouchers(item))}</div>
-                : side.voucherNumber && side.voucherNumber!==side.invoiceNo && <div className="text-[#6b6157]">Voucher {side.voucherNumber}</div>)}
-            </> : <span className="text-[#b5a99a]">—</span>}</div>
-          ))}
-          {both && <div className={`${cell} text-right ${dateDiff ? "font-semibold text-[#991b1b]" : "text-[#b5a99a]"}`}>{dateDiff ? "Date" : "—"}</div>}
-        </div>
-        {rows.map((r, row) => {
-          const base = item.books ? valueOf("Tally", item.books, r) : undefined;
-          const other = portal ? r.get(portal) : undefined;
-          const gap = base!==undefined && other!==undefined ? delta(base,other) : undefined;
-          return (
-            <div key={r.label} className={`grid ${r.total ? "border-t border-[#e0d8cc] bg-[#fbfaf8] font-semibold" : row % 2 ? "bg-[#fdfcfa]" : ""}`} style={grid}>
-              <div className={`${cell} ${r.total ? "text-[#1a1a1a]" : "text-[#6b6157]"}`}>{r.label}</div>
-              {cols.map(([name, side], i) => {
-                const value = side ? valueOf(name, side, r) : undefined;
-                const diff = i > 0 && amountAlert(r.total,base,value);
-                return <div key={name} className={`${cell} text-right ${diff ? "font-semibold text-[#1a1a1a]" : side ? "text-[#1a1a1a]" : "text-[#b5a99a]"}`}>{side && value===undefined ? "Unverified" : money(value)}</div>;
-              })}
-              {both && <div className={`${cell} text-right ${gap && amountAlert(r.total,base,other) ? "bg-[#fef2f2] font-semibold text-[#991b1b]" : gap ? "text-stone-600" : "text-[#b5a99a]"}`}>{gap===undefined ? "—" : deltaText(gap)}</div>}
-            </div>
-          );
-        })}
-      </div>
-    </div>
+      {differences.length>0 && <p>Tally − {portalName} · {differences.join(" · ")}</p>}
+      {extra2A && twoA && <p>GSTR-2A · {twoA.invoiceNo} · {fmtDate(twoA.invoiceDate)}<br/>
+        {ROWS.filter(r=>!r.optional || r.get(twoA)).map(r=>r.label+" "+money(r.get(twoA))).join(" · ")}</p>}
+    </details>
   );
 }
 
-function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onPreview }: { onPreview?:PreviewDecision; candidate?:GstItem; item: GstItem | null; run: GstRun; scope: GstScopeInput; onClose: () => void; onSaved: () => Promise<void>; onStep?: { go: (d: -1 | 1) => void; pos: number; total: number } }) {
+function ReviewSummary({item,candidate}:{item:GstItem;candidate?:GstItem}) {
+  const [copy,setCopy]=useState<"idle"|"done"|"failed">("idle");
+  const a=item.books ?? item.g2b?.laterBooking ?? null, b=item.g2b;
+  const rcm=!!(a?.rcm || b?.rcm || (!b && item.g2a?.rcm) || item.flags.includes("rcm"));
+  const count=timesBooked(item);
+  const unknown=uncertainBase(a);
+  const base=a && !unknown ? a.tax.taxable*count : undefined;
+  const tax=a ? taxOf(a)!*count : undefined;
+  const baseGap=base!==undefined && b ? delta(base,b.tax.taxable) : 0;
+  const taxGap=tax!==undefined && b ? delta(tax,taxOf(b)!) : 0;
+  const baseAlert=base!==undefined && b && exceedsTolerance(item,base,b.tax.taxable);
+  const taxAlert=a && b && (["cgst","sgst","igst","cess"] as const).some(k=>exceedsTolerance(item,a.tax[k]*count,b.tax[k]));
+  const swap=item.bucket==="valueDiff" && !!candidate;
+  const other=swap ? candidate.g2b : candidate?.books ?? candidate?.g2b;
+  const matched=item.bucket==="matched";
+  const direction=(gap:number)=>money(Math.abs(gap)/100)+(gap>0?" higher":" lower");
+  const documentName=({crn:a?"Tally debit note":"Credit note",dbn:"Supplier debit note",imp:"Bill of entry",isd:"ISD credit"} as Record<string,string>)[item.docType] || "Invoice";
+  const status=statusOf(item);
+  let title=nextStep(item).label, hint=whyShort(item);
+  if(matched) {
+    title=unknown ? "Check the taxable value" : baseGap || taxGap ? "Amounts within tolerance" : "Invoice amounts agree";
+    hint=unknown ? "Confirm the taxable charges on the original bill." : "The match covers the invoice details only.";
+  } else if(other) {
+    title=swap?"Possible invoice number swap":candidate?.gstin!==item.gstin?"Check both GSTINs":"Check a possible match";
+    hint=swap ? "Compare both originals with GSTR-2B "+other.invoiceNo+" before changing either reference."
+      : "Compare with "+(candidate?.books?"Tally ":"GSTR-2B ")+other.invoiceNo+" ("+money(taxOf(other))+" GST)"+(candidate?.gstin!==item.gstin?" · GSTIN "+candidate?.gstin:"")+". The records are still separate.";
+  } else if(item.g2b?.skippedBooking || item.books?.relatedNotes?.length || item.gstin?.length===14) {
+    // Keep the specific voucher or registration warning above the fold.
+  } else if(rcm && b && item.bucket==="portalOnly") {
+    title=a ? "Check reverse charge records" : "Find this invoice in Tally";
+    hint=a ? "Check the linked voucher against the GST payment and ITC records."
+      : "Search other months and the supplier ledger. Then check the reverse charge payment and ITC records.";
+  } else if(item.bucket==="portalOnly" && b && item.docType==="inv") {
+    title="Check for an existing booking";
+    hint="Search Tally across months before booking this invoice.";
+  } else if(item.bucket==="booksOnly" && item.docType==="inv" && tax) {
+    title="Check the reporting month";
+    hint="Verify the GSTIN and invoice number before contacting the supplier.";
+  } else if(item.bucket==="valueDiff" && !unknown && item.matchType!=="fuzzy") {
+    if(baseAlert) {
+      title="Tally’s taxable value is "+direction(baseGap);
+      hint=taxAlert?"Check the taxable value and GST on the original bill.":"Check the taxable value on the original bill.";
+    } else if(taxAlert) {
+      title=taxGap?"Tally GST is "+direction(taxGap):"GST components differ";
+      hint="Compare the tax breakdown with the original invoice.";
+    } else if(isDateOnly(item)) {
+      title="Check the invoice date";
+      hint="Tally · "+fmtDate(a?.invoiceDate)+"   /   GSTR-2B · "+fmtDate(b?.invoiceDate);
+    }
+  } else if(item.bucket==="duplicate") {
+    title=count+" possible bookings";
+  } else if(item.bucket==="portalOnly" && item.docType==="dbn") {
+    title="Check the original adjustment";
+    hint="Look for a corresponding credit note in Tally, including other months.";
+  }
+  if(item.bucket==="valueDiff" && unknown && !other) hint="Check which charges on the original invoice were taxable.";
+  const copyNumber=async()=>{
+    try {await navigator.clipboard.writeText(item.invoiceNo);setCopy("done");}
+    catch {setCopy("failed");}
+  };
+  return <section className="review-summary">
+    <div className={"review-status"+(matched?" is-match":"")}>
+      {matched?<Check size={16}/>:<Search size={15}/>}{status}{item.flags.includes("amended")?" · Amended":""}
+    </div>
+    <h3>{title}</h3>
+    <p>{hint}</p>
+    <div className="review-document">
+      <div className="review-ref">
+        <div><span>{documentName} · {fmtDate(item.invoiceDate)}</span><strong>{item.invoiceNo||"No reference"}</strong></div>
+        {item.invoiceNo && <button type="button" className={btn} onClick={copyNumber}>
+          {copy==="done"?<><Check size={14}/>Copied</>:<><Copy size={14}/>Copy number</>}
+        </button>}
+      </div>
+      {copy==="failed" && <p role="alert" className="p-2 text-xs">Select the number above to copy it manually.</p>}
+      <table aria-label="Invoice amounts">
+        <thead><tr><th>Amount</th><th>Tally{count>1?" × "+count:""}</th><th>GSTR-2B</th></tr></thead>
+        <tbody>
+          <AmountRows a={a} b={b} count={count} rcm={rcm}/>
+        </tbody>
+      </table>
+      {!b && item.g2a && <p className="review-extra">Reported in GSTR-2A only · See supporting details</p>}
+    </div>
+    <ReviewEvidence item={item} explanation={hint!==whyShort(item) && !(rcm && b && !a && !b.skippedBooking && item.bucket==="portalOnly") ? whyShort(item) : undefined}/>
+  </section>;
+}
+
+function AmountRows({a,b,count=1,rcm=!!(a?.rcm || b?.rcm)}:{a:GstSide;b:GstSide;count?:number;rcm?:boolean}) {
+  const rows = ROWS.filter(r=>!r.optional || (a && r.get(a)) || (b && r.get(b)));
+  if(!rcm) rows.push({label:"Taxable value + GST",get:s=>s.tax.taxable+taxOf(s)!,total:true});
+  return <>{rows.map((r,index)=>{
+    const unknown = (index===0 || (!rcm && index===rows.length-1)) && uncertainBase(a);
+    const left = a && !unknown ? r.get(a)*count : undefined;
+    const right = b ? r.get(b) : undefined;
+    const differs = !r.total && left!==undefined && right!==undefined && delta(left,right)!==0;
+    const cell = (side:GstSide,value?:number) => side
+      ? <td>{value===undefined?"Unverified":money(value)}</td>
+      : index===0 ? <td rowSpan={rows.length} className="review-empty">No link</td> : null;
+    return <tr key={r.label} className={"amount-row"+(r.total?" amount-total":"")+(differs?" review-gap":"")}>
+      <th scope="row">{rcm && r.total ? "Reverse charge GST" : r.label}</th>{cell(a,left)}{cell(b,right)}
+    </tr>;
+  })}</>;
+}
+
+function InvoiceComparison({a,b,confirmed}:{a:Side;b:Side;confirmed:boolean}) {
+  const diff=referenceDiff(a.invoiceNo,b.invoiceNo);
+  const gap=delta(taxOf(a)!,taxOf(b)!);
+  const same=ROWS.every(r=>delta(r.get(a),r.get(b))===0);
+  return <>
+    <h3 className="text-base font-semibold">{confirmed?"Match confirmed":diff.title}</h3>
+    <p className="mt-1 text-[13px] text-stone-600">{confirmed?"Original invoice numbers are unchanged.":"Check the number on the original invoice before confirming."}</p>
+    <div className="my-4 overflow-hidden rounded-xl border border-stone-200">
+      <table className="w-full table-fixed text-right text-[11px] tabular-nums sm:text-[13px]">
+        <thead className="bg-[#f8f6f2] text-stone-600"><tr>
+          <th className="w-[24%] p-2 text-left font-medium sm:px-4">Invoice</th>
+          <th className="px-2 sm:px-4">Tally</th><th className="px-2 sm:px-4">GSTR-2B</th>
+        </tr></thead>
+        <tbody>
+          <tr className="border-t border-stone-100">
+            <th className="p-2 text-left font-medium sm:px-4">Number</th>
+            {[diff.left,diff.right].map((parts,n)=><td key={n} className="px-1.5 py-3 font-mono text-xs font-semibold [overflow-wrap:anywhere] sm:px-4 sm:text-[15px]">
+              {parts.map((part,j)=>j%2 && part ? <mark key={j} className="rounded-sm bg-amber-200 text-amber-950">{part}</mark>:part)}
+            </td>)}
+          </tr>
+          <tr className="border-t border-stone-100"><th className="p-2 text-left font-normal text-stone-600 sm:px-4">Date</th>
+            {[a,b].map((v,n)=><td key={n} className="px-1.5 sm:px-4">{fmtDate(v.invoiceDate)}</td>)}
+          </tr>
+          <AmountRows a={a} b={b}/>
+        </tbody>
+      </table>
+    </div>
+    {!same && <p className="text-xs text-stone-600">{gap ? "GST differs by "+money(Math.abs(gap)/100)+" · Within tolerance" : "Differences within tolerance"}</p>}
+    <details className="mt-4 border-t border-stone-200 pt-3 text-xs text-stone-600">
+      <summary className="cursor-pointer font-medium text-stone-800">Tally booking details</summary>
+      <p className="mt-2 [overflow-wrap:anywhere]">Booked {bookingDate(a)}{a.voucherNumber && " · Voucher "+a.voucherNumber}</p>
+      {a.baseEvidence && a.raw?.baseReview && <p className="mt-1">Taxable value · {[a.raw.baseReview.purchaseBase,...a.raw.baseReview.costs].filter(Boolean).map(v=>money(v)).join(" + ")}</p>}
+      {a.raw?.partyAmount!=null && <p className="mt-1">Party amount {money(a.raw.partyAmount)}</p>}
+    </details>
+  </>;
+}
+
+function TimingComparison({item}:{item:GstItem}) {
+  const portal=item.g2b!, book=item.books ?? portal.laterBooking!;
+  const gap=delta(taxOf(book)!,taxOf(portal)!);
+  const differs=ROWS.some(r=>delta(r.get(book),r.get(portal))!==0);
+  return <>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800">
+        <Check className="size-4" aria-hidden/>Matched across months
+      </h3>
+      <span className="text-xs text-stone-600 [overflow-wrap:anywhere]">{book.invoiceNo} · {fmtDate(book.invoiceDate)}</span>
+    </div>
+    <div className="mt-4 overflow-hidden rounded-xl border border-stone-200">
+      <table className="w-full table-fixed text-right text-[11px] tabular-nums sm:text-[13px]">
+        <thead className="bg-[#f8f6f2]"><tr>
+          <th className="w-[24%] p-2 text-left font-medium text-stone-600 sm:px-4">Period</th>
+          {[[book.period!,"Tally"],[portal.period!,"GSTR-2B"]].map(([period,label])=>
+            <th key={label} className="px-2 py-3 sm:px-4">
+              <span className="block font-medium text-stone-600">{label}</span>
+              <span className="block text-sm font-semibold sm:text-base">{periodLabel(period)}</span>
+            </th>)}
+        </tr></thead>
+        <tbody><AmountRows a={book} b={portal}/></tbody>
+      </table>
+      <p className="border-t border-stone-100 px-3 py-2 text-right text-xs text-stone-600 sm:px-4">
+        {gap ? <>Tally GST is {money(Math.abs(gap)/100)} {gap>0?"higher":"lower"} · Within tolerance</> : differs ? "Differences within tolerance" : "Amounts match"}
+      </p>
+    </div>
+    <div className="mt-5 flex gap-2.5 text-[13px]">
+      <CalendarDays className="mt-0.5 size-4 shrink-0 text-stone-600" aria-hidden/>
+      <div><h4 className="font-semibold">Check the ITC claim period</h4>
+      <p className="mt-1 text-stone-600">Verify eligibility and whether you already claimed this credit.</p></div>
+    </div>
+    <details className="mt-4 border-t border-stone-200 pt-3 text-xs text-stone-600">
+      <summary className="cursor-pointer font-medium text-stone-800">Tally booking details</summary>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+        <span>Booked {bookingDate(book)}</span>
+        {book.voucherNumber && <span>Voucher {book.voucherNumber}</span>}
+        {book.raw?.partyAmount!=null && <span>Party amount {money(book.raw.partyAmount)}</span>}
+      </div>
+    </details>
+  </>;
+}
+
+function NoteComparison({book,portal,confirmed}:{book:GstItem;portal:GstItem;confirmed:boolean}) {
+  const a=book.books!, b=portal.g2b!;
+  const quality=/\binferior quality\b/i.test(a.raw?.narration ?? "");
+  const rows: [string,string,string][]=[
+    ["Note",a.voucherNumber!,b.invoiceNo],
+    ["Date",bookingDate(a),fmtDate(b.invoiceDate)],
+  ];
+  return <>
+    <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-950">
+      <h3 className="font-semibold">{confirmed?"Match confirmed":"Same supplier, taxable value and GST"}</h3>
+      <p className="mt-1 text-xs">{confirmed?"Both notes were reviewed together.":quality?"Tally records a deduction for inferior quality. Check that the supplier’s credit note covers the same bills.":"Check that the supplier credited the same adjustment before confirming."}</p>
+    </div>
+    <div className="mt-3 overflow-hidden rounded-lg border border-stone-200">
+      <table className="w-full table-fixed text-right text-xs tabular-nums sm:text-[13px]">
+        <thead className="bg-stone-50 text-stone-600"><tr>
+          <th className="w-[25%] p-2 text-left">Details</th>
+          <th className="p-2 sm:px-4">Tally<span className="block font-normal">Debit note</span></th>
+          <th className="p-2 sm:px-4">GSTR-2B<span className="block font-normal">Credit note</span></th>
+        </tr></thead>
+        <tbody>{rows.map(([label,x,y])=><tr key={label} className="border-t border-stone-100 last:font-semibold">
+          <th className="p-2 text-left font-normal">{label}</th>
+          <td className="p-2 sm:px-4 [overflow-wrap:anywhere]">{x}</td><td className="p-2 sm:px-4 [overflow-wrap:anywhere]">{y}</td>
+        </tr>)}<AmountRows a={a} b={b}/></tbody>
+      </table>
+    </div>
+    <div className="my-3 space-y-1 text-[13px] text-stone-700">
+      <p><strong>Tally bill reference</strong> · {a.invoiceNo} · {fmtDate(a.invoiceDate)}</p>
+      {typeof a.raw?.narration==="string" && a.raw.narration.trim() &&
+        <blockquote className="border-l-2 border-stone-300 pl-3 leading-relaxed [overflow-wrap:anywhere]"><strong>Tally narration</strong> · {a.raw.narration}</blockquote>}
+    </div>
+  </>;
+}
+
+function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, scope, onClose, onSaved, onStep, onPreview }: { back?:()=>void; backLabel?:string; readOnly?:boolean; partner?:GstItem; onPreview?:PreviewDecision; candidate?:GstItem; item: GstItem | null; run: GstRun; scope: GstScopeInput; onClose: () => void; onSaved: () => Promise<void>; onStep?: { go: (d: -1 | 1) => void; pos: number; total: number } }) {
+  const [separate,setSeparate]=useState(false);
+  const paired=!!partner && !separate;
+  const linked=!!item?.decision?.pairedWith;
+  const confirmed=linked && item?.decision?.decision==="accept";
+  const [editingNote,setEditingNote]=useState(false);
   const [note, setNote] = useState(item?.decision?.note ?? "");
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
@@ -471,10 +618,11 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
 
   async function decide(decision: "accept"|"hold"|"reopen") {
     if (!item) return;
-    if (onPreview) { onPreview(item.key,decision,note); onClose(); return; }
+    const partnerKey=paired?partner?.key:item.pairKey===item.key && (decision==="accept" || linked)?item.key:undefined;
+    if (onPreview) { onPreview(item.key,decision,note,partnerKey); onClose(); return; }
     setSaving(decision); setError("");
     try {
-      await gstCall("POST", "/api/gst/decisions", scope, { itemKey: item.key, runId: run.run.id, decision, note });
+      await gstCall("POST", "/api/gst/decisions", scope, { itemKey: item.key, runId: run.run.id, decision, note, ...(partnerKey ? {partnerKey} : {}) });
       try { await onSaved(); }
       catch { setError("Review saved. Reload the page to see the updated list."); }
     } catch (e) { setError(e instanceof Error ? e.message : "Could not save the decision."); } finally { setSaving(""); }
@@ -482,9 +630,9 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
 
   if (!item) return null;
 
-  const swap = item.bucket==="valueDiff" && !!candidate;
-  const other = swap ? candidate.g2b : candidate?.books ?? candidate?.g2b;
-  const canReview = item.bucket!=="matched" && run.run.periods.includes(item.period) && (scope.connectionId!=="local-snapshot" || !!onPreview);
+  const comparison=invoiceComparison(item,paired?partner:undefined);
+  const timing=timingOnly(item);
+  const canReview = !readOnly && item.bucket!=="matched" && run.run.periods.includes(item.period) && (scope.connectionId!=="local-snapshot" || !!onPreview);
   return (
     <Drawer open onClose={onClose} title={nameOf(item) || "Supplier name not in Tally"}
       subtitle={item.gstin
@@ -495,10 +643,14 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
         <div className="space-y-2.5">
           {error && <Alert tone="bad">{error}</Alert>}
           {canReview && <div className="space-y-1.5">
-            <input aria-label="Review note" value={note} onChange={e=>setNote(e.target.value)} maxLength={1000} placeholder="Optional review note" className={inputCls+" w-full"}/>
-            <p className="text-xs text-stone-600">{onPreview ? "Preview only · Changes reset on reload." : scope.connectionId==="demo" ? "Demo only · Changes reset on reload." : "Saved for your team. Tally and GST returns stay unchanged."}</p>
+            {editingNote && <input autoFocus aria-label="Review note" value={note} onChange={e=>setNote(e.target.value)} maxLength={partner || comparison?920:1000} placeholder="Optional review note" className={inputCls+" w-full"}/>}
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-stone-600">{onPreview ? "Preview only · Changes reset on reload." : scope.connectionId==="demo" ? "Demo only · Changes reset on reload." : "Saved for your team. Tally and GST returns stay unchanged."}</p>
+              {canReview && !editingNote && !isDecided(item) && <button className="shrink-0 text-xs font-medium text-stone-700 hover:underline" onClick={()=>setEditingNote(true)}>{note?"Edit note":"+ Add note"}</button>}
+            </div>
           </div>}
           <div className="flex flex-wrap items-center justify-between gap-2">
+
             {onStep && onStep.total>1 && <span className="flex items-center gap-2 text-[12px] text-[#6b6157]">
               <button title="Previous (↑)" disabled={!!saving || onStep.pos <= 1} onClick={() => onStep.go(-1)} className={btn}><ChevronLeft className="h-3.5 w-3.5" />Previous</button>
               <span className="tabular-nums">{onStep.pos} of {onStep.total}</span>
@@ -506,40 +658,21 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
             </span>}
             <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
               {canReview && <>
-                {item.decision && item.decision.decision!=="reopen" && <button disabled={!!saving} onClick={()=>decide("reopen")} className={btn}>Reopen</button>}
+                {item.decision && item.decision.decision!=="reopen" && <button disabled={!!saving} onClick={()=>decide("reopen")} className={btn}>{linked && partner?"Reopen both":"Reopen"}</button>}
                 {!isDecided(item) && <>
-                  <button disabled={!!saving} onClick={()=>decide("hold")} className={btn}>{item.decision?.decision==="hold"?"Update hold":"Hold"}</button>
-                  <button disabled={!!saving} onClick={()=>decide("accept")} className={btnPrimary}>Mark reviewed</button>
+                  {partner && !linked && <button className={btn} disabled={!!saving} onClick={()=>setSeparate(!separate)}>{paired?"Review separately":item.docType==="inv"?"Compare invoices":"Compare notes"}</button>}
+                  {(!paired || comparison) && <button disabled={!!saving} onClick={()=>decide("hold")} className={btn}>{item.decision?.decision==="hold"?"Update hold":"Hold"}</button>}
+                  <button disabled={!!saving} onClick={()=>decide("accept")} className={btnPrimary}>{paired || (comparison && item.pairKey===item.key)?"Confirm match":"Mark reviewed"}</button>
                 </>}
               </>}
             </span>
           </div>
         </div>
       )}>
-      {(() => {
-        const step = nextStep(item);
-
-        const flags = [
-          ({ crn: item.books || item.g2b?.laterBooking ? (item.g2b || item.g2a ? "Tally debit note · Supplier credit note" : "Tally debit note") : "Supplier credit note", dbn: "Supplier debit note", imp: "Import", isd: "ISD credit" } as Record<string, string>)[item.docType],
-          item.flags.includes("rcm") ? "Reverse charge" : "",
-          item.flags.includes("amended") ? "Check amendment history" : "",
-        ].filter(Boolean);
-        return (
-          <section className={`rounded-lg border-l-[3px] bg-[#fbfaf8] px-4 py-3 ${TONE_EDGE_COLOR[step.tone]}`}>
-            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-              <h3 className={`text-[15px] font-semibold ${TONE_TEXT[step.tone]}`}>{swap ? "Possible invoice number swap" : other ? "Check possible match" : step.label}</h3>
-              <span className="text-[13px] font-medium">{item.invoiceNo}</span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-[12.5px] text-[#3d3530]">
-              <p>{swap && other ? <>Tally {item.invoiceNo} agrees with GSTR-2B {other.invoiceNo} on date and taxable value, and the reverse also holds. Check both original invoices. The comparison below uses the recorded numbers.</> : other ? <>{candidate?.gstin!==item.gstin ? <>GSTIN differs ({item.gstin} vs {candidate?.gstin}). Verify the supplier on both originals.</> : item.docType==="crn" ? "Similar amounts on another note. Check the original adjustment and date." : "Same GSTIN and date. Amounts are within ₹1 per tax head and taxable value."} Compare the original with {candidate?.books ? "Tally" : "GSTR-2B"} <strong>{other.invoiceNo}</strong> ({money(taxOf(other))} GST) before editing or booking. These records are still separate.</> : whyShort(item)}{flags.length ? <span className="text-[#6b6157]"> ({flags.join(", ")})</span> : null}</p>
-
-            </div>
-          </section>
-        );
-      })()}
-      <div className="mt-4" />
-      <CompareGrid item={item} />
-      <SupplierEvidence key={run.run.id+item.key} runId={run.run.id} item={item} scope={scope} preview={!!onPreview} />
+      {back && <button type="button" className="mb-4 inline-flex items-center gap-1 text-xs font-medium text-stone-600 hover:text-stone-950" onClick={back}><ChevronLeft size={14}/>{backLabel ?? "Back to supplier"}</button>}
+      {readOnly && item.bucket!=="matched" && <p className="mb-3 text-xs text-stone-500">Open the review month to make changes.</p>}
+      {comparison ? <InvoiceComparison {...comparison} confirmed={confirmed}/> : timing ? <TimingComparison item={item}/> : paired && partner ? <NoteComparison book={item.books?item:partner} portal={item.books?partner:item} confirmed={confirmed}/> : <ReviewSummary item={item} candidate={candidate}/>}
+      <SupplierEvidence timing={timing} key={run.run.id+item.key} runId={run.run.id} item={paired && partner?.books ? partner : item} scope={scope} preview={!!onPreview || !!readOnly} />
       {item.decision && (
         <p className="mt-4 rounded-lg border border-[#ece6dc] bg-[#fbfaf8] px-3 py-2 text-[11.5px] text-[#3d3530]">
           <b>{decisionName(item)}</b> by {item.decision.decided_by_name ?? "someone"} · {ago(item.decision.decided_at)}
@@ -552,7 +685,7 @@ function ItemDrawer({ item, candidate, run, scope, onClose, onSaved, onStep, onP
 
 // --------------------------------------------------------------------- table
 const PAGE = 50;
-type PreviewDecision = (key:string, decision:"accept"|"hold"|"reopen", note:string)=>void;
+export type PreviewDecision = (key:string, decision:"accept"|"hold"|"reopen", note:string,partner?:string)=>void;
 const deltaText = (n:number) => (n>0 ? "+" : n<0 ? "−" : "") + money(Math.abs(n)/100);
 const cents = (n:number) => Math.round(n*100);
 const delta = (a:number,b:number) => cents(a)-cents(b);
@@ -561,10 +694,11 @@ const doubleTaxable = (item:GstItem) => taxableDiff(item) && !!item.books && !!i
 function bookingDate(side: Side) {
   return side.raw?.voucherDate ? fmtDate(side.raw.voucherDate) : side.period ? periodLabel(side.period) : "Date unavailable";
 }
-const decisionName = (i:GstItem) => i.decision?.decision==="accept" ? "Reviewed" : DECISION_LABEL[i.decision?.decision ?? ""];
+const decisionName = (i:GstItem) => i.decision?.pairedWith && i.decision.decision==="accept" ? "Match confirmed" : i.decision?.decision==="accept" ? "Reviewed" : DECISION_LABEL[i.decision?.decision ?? ""];
 
 function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;open:()=>void}) {
-  const a=i.books ?? i.g2b?.laterBooking, b=i.g2b ?? i.g2a;
+  const paired=!!candidate && candidate.key===i.pairKey && candidate.pairKey===i.key && reviewPairs([i,candidate]).has(i);
+  const a=i.books ?? i.g2b?.laterBooking ?? (paired?candidate.books:null), b=i.g2b ?? i.g2a ?? (paired?candidate.g2b:null);
   const books = a ? taxOf(a)!*timesBooked(i) : undefined;
   const portal = taxOf(b);
   const gap = books!==undefined && portal!==undefined ? delta(books,portal) : undefined;
@@ -573,7 +707,8 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
   const context = crossMonth(i) ? "Tally "+periodLabel(a!.period!)+" · 2B "+periodLabel(i.g2b!.period!)
     : isDateOnly(i) ? "2B "+fmtDate(i.g2b?.invoiceDate)
     : i.matchType==="fuzzy" ? "Approximate link" : "";
-  const issue = candidate && candidate.gstin!==i.gstin ? "Check GSTIN" : taxableDiff(i) ? "Taxable value "+deltaText(delta(a!.tax.taxable,i.g2b!.tax.taxable)) : status;
+  const comparison=invoiceComparison(i,paired?candidate:undefined);
+  const issue = comparison && i.decision?.pairedWith && i.decision.decision==="accept" ? "Invoice numbers differ" : comparison ? referenceDiff(comparison.a.invoiceNo,comparison.b.invoiceNo).title : timingOnly(i) ? "Matched across months" : paired ? (i.decision?.pairedWith?"Debit / credit note":"Possible note match") : candidate && candidate.gstin!==i.gstin ? "Check GSTIN" : taxableDiff(i) ? "Taxable value "+deltaText(delta(a!.tax.taxable,i.g2b!.tax.taxable)) : status;
   const review = i.decision && i.decision.decision!=="reopen" ? decisionName(i) : null;
   const source = i.g2b ? "2B" : i.g2a ? "2A" : "Portal";
   return <button type="button" onClick={open}
@@ -591,8 +726,8 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
     </span>
     <span className="inv-issue min-w-0">
       <span className={"font-medium "+(i.bucket==="matched"?"text-emerald-800":taxableDiff(i)?"text-amber-900":"text-stone-800")}>{issue}</span>
-      {candidate && <span className="block text-xs text-amber-900">{i.bucket==="valueDiff" ? "Possible swap with 2B "+candidate.g2b?.invoiceNo : "Possible "+(candidate.books ? "Tally" : "2B")+" match · "+candidate.invoiceNo}</span>}
-      {context && <span className="block text-xs text-stone-600">{context}</span>}
+      {paired || comparison ? <span className="block text-xs text-stone-600">2B · {b?.invoiceNo}</span> : candidate && <span className="block text-xs text-amber-900">{i.bucket==="valueDiff" ? "Possible swap with 2B "+candidate.g2b?.invoiceNo : "Possible "+(candidate.books ? "Tally" : "2B")+" match · "+candidate.invoiceNo}</span>}
+      {context && !comparison && <span className="block text-xs text-stone-600">{context}</span>}
       {review && <span className="mt-1 block w-fit whitespace-nowrap rounded bg-stone-100 px-1.5 py-0.5 text-xs">{review}</span>}
     </span>
     <span className="inv-value tabular-nums"><span className="inv-label">Tally</span>{money(books)}</span>
@@ -612,6 +747,7 @@ function ItemTable({run,items,scope,onChanged,onPreview}:{
   const [index,setIndex] = useState<number|null>(null);
   const [page,setPage] = useState(1);
   const list = useRef<HTMLDivElement>(null);
+  const pairs=useMemo(()=>reviewPairs(run.items),[run.items]);
   const hints = useMemo(()=>possibleReferences(run.items),[run.items]);
   const pages = Math.ceil(items.length/PAGE);
   const current = Math.min(page,pages);
@@ -631,7 +767,7 @@ function ItemTable({run,items,scope,onChanged,onPreview}:{
           <span className="text-right">Tally GST</span><span className="text-right">Portal GST</span>
           <span className="text-right" title="Tally minus portal · GSTR-2B unless marked 2A">GST diff.</span><span/>
         </div>
-        {items.slice(start,start+PAGE).map((item,n)=><InvoiceRow key={item.key+"-"+n} item={item} candidate={hints.get(item)} open={()=>setIndex(start+n)}/>)}
+        {items.slice(start,start+PAGE).map((item,n)=><InvoiceRow key={item.key+"-"+n} item={item} candidate={pairs.get(item) ?? hints.get(item)} open={()=>setIndex(start+n)}/>)}
       </div>
       {pages>1 && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 bg-[#fbfaf8] px-3 py-2 text-xs">
         <span>{start+1}–{Math.min(start+PAGE,items.length)} of {items.length}</span>
@@ -642,72 +778,85 @@ function ItemTable({run,items,scope,onChanged,onPreview}:{
         </span>
       </div>}
     </div>
-    {selected && index!==null && <ItemDrawer candidate={hints.get(selected)} key={selected.key} item={selected} run={run} scope={scope} onPreview={onPreview}
+    {selected && index!==null && <ItemDrawer partner={pairs.get(selected)} candidate={pairs.get(selected) ?? hints.get(selected)} key={selected.key} item={selected} run={run} scope={scope} onPreview={onPreview}
       onClose={()=>setIndex(null)} onSaved={async()=>{await onChanged();setIndex(null);}}
       onStep={{go:d=>{const next=index+d;if(items[next]){setIndex(next);if(Math.floor(next/PAGE)!==current-1)changePage(Math.floor(next/PAGE)+1);}},pos:index+1,total:items.length}}/>}
   </>;
 }
 
 // ------------------------------------------------------------ supplier panel
-// The message to send a supplier, built only from their open invoices. It is copied, never sent.
-function supplierMessage(name: string, period: string, rows: GstItem[]) {
-  const line = (i: GstItem) => `- ${i.invoiceNo} dated ${fmtDate(i.invoiceDate)}, GST ${money(taxOf(i.books))}`;
-  const notFiled = rows.filter(i => ["booksOnly","rule37A"].includes(i.bucket) && i.docType === "inv" && !isTestEntry(i) && (taxOf(i.books) ?? 0) > 0);
-  const parts = [
-    notFiled.length ? ["We could not match these records to the statements checked. Could you confirm the reporting period, recipient GSTIN and any amended references?", ...notFiled.map(line)] : [],
-  ].filter((p) => p.length);
-  if (!parts.length) return "";
-  return [`Hello ${name || "team"},`, "", `We are reconciling records for ${periodLabel(period)}.`, "", ...parts.flatMap((p) => [...p, ""]), "Thank you."].join("\n");
+function supplierMessage(name:string,period:string,rows:GstItem[],pairs:Map<GstItem,GstItem>,hints:Map<GstItem,GstItem>) {
+  const questions:string[]=[];
+  for(const i of rows) {
+    const partner=pairs.get(i);
+    if(isTestEntry(i) || (partner && isTestEntry(partner)) || i.flags.includes("rcm") || i.books?.rcm || i.g2b?.rcm) continue;
+    const comparison=invoiceComparison(i,partner);
+    if(comparison) {
+      const {a,b}=comparison;
+      questions.push(`Could you confirm the invoice number for ${fmtDate(a.invoiceDate)}? Our records show ${a.invoiceNo} and GSTR-2B shows ${b.invoiceNo}.`);
+    } else if(partner && i.docType==="crn" && i.books && partner.g2b) {
+      questions.push(`Could you confirm whether credit note ${partner.g2b.invoiceNo} relates to our debit note ${i.books.voucherNumber}?`);
+    } else if(!hints.has(i) && !i.pairKey && !i.g2a && i.docType==="inv" && (taxOf(i.books)??0)>0 &&
+      ["booksOnly","rule37A"].includes(i.bucket) && i.gstin?.length===15) {
+      questions.push(`Could you confirm the reporting period and recipient GSTIN for invoice ${i.invoiceNo} dated ${fmtDate(i.invoiceDate)}?`);
+    }
+  }
+  if(!questions.length) return "";
+  return [name ? "Hello "+name+"," : "Hello,", "We’re reconciling purchases for "+periodLabel(period)+".",...questions,"Thank you."].join("\n\n");
 }
 
-export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
-  run: GstRun; gstin: string; badge?: { label: string; tone: Tone }; onClose: () => void;
-  onStep: { go: (d: -1 | 1) => void; pos: number; total: number };
+export function SupplierPanel({run,gstin,scope,onClose,onStep,onChanged,onPreview,historyOnly}:{
+  run:GstRun; gstin:string; scope:GstScopeInput; onClose:()=>void; onChanged:()=>Promise<void>;
+  onPreview?:PreviewDecision; historyOnly:boolean;
+  onStep:{go:(d:-1|1)=>void;pos:number;total:number};
 }) {
-  const items = run.items.filter((i) => i.gstin === gstin);
-  // Problems grouped by what to do; money at risk comes before credit not yet booked.
-  const actions = supplierActions(items,run.run.periods);
-  const context = items.filter(i=>i.bucket!=="matched" && !actions.includes(i));
-  const stepGroups = Array.from(actions.reduce((m, i) => {
-    const st = nextStep(i);
-    const cur = m.get(st.label) ?? { step: st, rows: [] as GstItem[], risk: 0, gain: 0 };
-    cur.rows.push(i); cur.risk += riskOf(i); cur.gain += unclaimedOf(i);
-    return m.set(st.label, cur);
-  }, new Map<string, { step: { label: string; tone: Tone }; rows: GstItem[]; risk: number; gain: number }>()).values())
-    .sort((a, b) => b.risk - a.risk || b.gain - a.gain || b.rows.length - a.rows.length);
-  const problems = stepGroups.flatMap((g) => [...g.rows].sort((a, b) => (riskOf(b) + unclaimedOf(b)) - (riskOf(a) + unclaimedOf(a))));
-  const matched = items.filter((i) => i.bucket === "matched");
-  const [openKey, setOpenKey] = useState<string | null>(null);
-  const [showMatched, setShowMatched] = useState(false);
-  const [copied, setCopied] = useState("");
-  useEffect(() => { setOpenKey(null); setShowMatched(false); setCopied(""); }, [gstin]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
-      if (e.key === "ArrowDown" && onStep.pos < onStep.total) { e.preventDefault(); onStep.go(1); }
-      if (e.key === "ArrowUp" && onStep.pos > 1) { e.preventDefault(); onStep.go(-1); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onStep]);
-  if (!items.length) return null;
-
-  const name = nameOf(items[0]);
-  const risk = problems.reduce((s, i) => s + riskOf(i), 0);
-  const gain = problems.reduce((s, i) => s + unclaimedOf(i), 0);
-  const lead = stepGroups[0];
-  const count = (n: number) => `${n} invoice${n === 1 ? "" : "s"}`;
-  const verdict = !lead
-    ? { label: "No pending review", tone: "ok" as Tone, why: "No records need review in the selected period." }
-    : stepGroups.length === 1
-      ? { label: `${lead.step.label} (${count(lead.rows.length)})`, tone: lead.step.tone, why: statusLead(lead.rows[0]) || whyShort(lead.rows[0]) }
-      : { label: `${lead.step.label} (${count(lead.rows.length)})`, tone: lead.step.tone,
-          why: `Also: ${stepGroups.slice(1).map((g) => `${g.step.label.charAt(0).toLowerCase()}${g.step.label.slice(1)} (${g.rows.length})`).join(", ")}.` };
-  const riskPeriods = problems.filter((i) => riskOf(i) >= 1).map((i) => i.period).sort();
-  const lastDay = riskPeriods.length ? (() => { const [y, m] = riskPeriods[0].split("-").map(Number); return `30 Nov ${m >= 4 ? y + 1 : y}`; })() : "";
+  const [page,setPage]=useState<"overview"|"message"|"matched"|"other"|"breakdown">("overview");
+  const [selected,setSelected]=useState("");
+  const [query,setQuery]=useState("");
+  const [edit,setEdit]=useState<{source:string;text:string}|null>(null);
+  const [copied,setCopied]=useState("");
+  const items=run.items;
+  const pairs=reviewPairs(items);
+  const hints=possibleReferences(items);
+  const actions=supplierActions(items,run.run.periods);
+  const group=(rows:GstItem[])=>{
+    const visible=new Set(rows);
+    return rows.filter(i=>!i.g2b || !visible.has(pairs.get(i)!));
+  };
+  const problems=group(actions).sort((a,b)=>riskOf(b)+unclaimedOf(b)-riskOf(a)-unclaimedOf(a));
+  const matched=items.filter(i=>i.bucket==="matched");
+  const context=group(items.filter(i=>i.bucket!=="matched" && !actions.includes(i)));
+  const name=items.map(nameOf).find(Boolean) || "";
+  const current=items.find(i=>i.key===selected);
+  const single=run.run.periods.length===1;
+  const message=single ? supplierMessage(name,run.run.periods[0],problems,pairs,hints) : "";
+  const draft=edit?.source===message?edit.text:message;
+  const go=(target:typeof page)=>{setPage(target);setQuery("");setCopied("");};
+  const back=()=>go("overview");
+  const copy=async(text:string,kind:string)=>{
+    try { await navigator.clipboard.writeText(text); setCopied(kind); }
+    catch {setCopied("failed");}
+  };
+  useEffect(()=>{
+    if(page!=="overview" || selected) return;
+    function move(e:KeyboardEvent) {
+      if(e.key==="ArrowDown" && onStep.pos<onStep.total){e.preventDefault();onStep.go(1);}
+      if(e.key==="ArrowUp" && onStep.pos>1){e.preventDefault();onStep.go(-1);}
+    }
+    window.addEventListener("keydown",move);
+    return ()=>window.removeEventListener("keydown",move);
+  },[page,selected,onStep]);
+  if(current) {
+    const returnToList=()=>{setSelected("");if(page==="other" && !context.length) back();};
+    return <ItemDrawer key={current.key} item={current} partner={pairs.get(current)}
+      candidate={pairs.get(current)??hints.get(current)} run={run} scope={scope}
+      back={returnToList} backLabel={page==="matched"?"Back to matched invoices":page==="other"?"Back to other records":undefined} onClose={returnToList} onPreview={onPreview ? (...args)=>{onPreview(...args);setEdit(null);back();} : undefined}
+      readOnly={historyOnly || !run.run.periods.includes(current.period)}
+      onSaved={async()=>{await onChanged();setEdit(null);returnToList();back();}}/>;
+  }
 
   // How this supplier stands, one line per status.
-  const byStatus = Array.from(items.reduce((m, i) => {
+  const byStatus = page!=="breakdown" ? [] : Array.from(items.reduce((m, i) => {
     const k = statusOf(i);
     const cur = m.get(k) ?? { label: k, tone: i.bucket === "matched" ? "ok" as Tone : nextStep(i).tone, count: 0, tally: 0, filed: 0, hasBooks:false, hasPortal:false, money: 0 };
     cur.count += 1;
@@ -724,72 +873,85 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
   }, new Map<string, { label: string; tone: Tone; count: number; tally: number; filed: number; hasBooks:boolean; hasPortal:boolean; money: number }>()).values())
     .sort((a, b) => (a.label === "Matched" ? -1 : b.label === "Matched" ? 1 : b.money - a.money));
 
-  const message = run.run.periods.length === 1 ? supplierMessage(name, run.run.periods[0], problems) : "";
-  const copy = (text: string, what: string) => navigator.clipboard?.writeText(text).then(() => { setCopied(what); window.setTimeout(() => setCopied(""), 2000); }, () => setCopied("failed"));
-
-  const row = (item: GstItem) => {
-    const open = openKey === item.key;
-    const amount = riskOf(item) >= 1 ? riskOf(item) : unclaimedOf(item);
-    const step = nextStep(item);
-    return (
-      <li key={item.key}>
-        <button onClick={() => setOpenKey(open ? null : item.key)} aria-expanded={open}
-          className="grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-3 px-3 py-2.5 text-left hover:bg-[#fbfaf8] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c9a86a]">
-          <span className="min-w-0">
-            <span className="text-[13px] text-[#1a1a1a]">{item.invoiceNo}</span>
-          {item.books && <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-stone-600">
-        <span>Booked in Tally · {bookingDate(item.books)}</span>
-        {uncertainBase(item.books) && <strong className="text-amber-900">Taxable base unverified</strong>}
-      </div>}
-      {crossMonth(item) && <span className="ml-2 text-xs text-[#15614f]">Tally {periodLabel(item.books?.period ?? item.g2b!.laterBooking!.period!)} · 2B {periodLabel(item.g2b!.period!)}</span>}
-            {isTestEntry(item) && <span className="ml-2"><Pill tone="warn">Test entry</Pill></span>}
-            <span className="block text-[12px] text-[#6b6157]">{fmtDate(item.invoiceDate)} · <span className={TONE_TEXT[step.tone]}>{!run.run.periods.includes(item.period) ? "Review month " + periodLabel(item.period) : reviewQueue(item)==="hold" ? "On hold" : isDecided(item) ? "Reviewed" : item.bucket === "matched" ? "Matched" : step.label}</span></span>
-          </span>
-          <span className={`text-[13px] font-semibold tabular-nums ${riskOf(item) >= 1 ? "text-[#991b1b]" : "text-[#0369a1]"}`}>{amount >= 1 ? rs(amount) : ""}</span>
-          <ChevronRight className={`h-3.5 w-3.5 text-[#b5a99a] transition-transform ${open ? "rotate-90" : ""}`} />
-        </button>
-        {open && (
-          <div className="border-t border-[#ece6dc] bg-[#fdfcfa] px-3 py-3">
-            {item.bucket !== "matched" && <p className="mb-2 text-[12.5px] text-[#3d3530]">{whyShort(item)}</p>}
-            <CompareGrid item={item} />
-          </div>
-        )}
-      </li>
-    );
+  const row=(item:GstItem)=>{
+    const partner=pairs.get(item);
+    const compare=invoiceComparison(item,partner);
+    const ref=compare ? compare.a.invoiceNo+" ↔ "+compare.b.invoiceNo
+      : partner ? (item.books?.voucherNumber || item.invoiceNo)+" ↔ "+partner.invoiceNo : item.invoiceNo;
+    const label=page==="matched" ? item.invoiceNo : page==="other" ?
+      (!run.run.periods.includes(item.period)?"Review in "+periodLabel(item.period):decisionName(item)||statusOf(item))
+      : compare ? referenceDiff(compare.a.invoiceNo,compare.b.invoiceNo).title
+      : partner ? "Possible note match" : timingOnly(item) ? "Matched across months" : nextStep(item).label;
+    const amount=taxOf(item.books ?? item.g2b ?? item.g2a);
+    const gap=compare ? Math.abs(delta(taxOf(compare.a)!,taxOf(compare.b)!)) : null;
+    return <li key={item.key}>
+      <button type="button" onClick={()=>setSelected(item.key)}
+        className="grid w-full grid-cols-[minmax(0,1fr)_auto_14px] items-center gap-2 px-3 py-3.5 text-left text-[13px] hover:bg-stone-50 sm:gap-4">
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          <span className="block font-semibold">{label}{isTestEntry(item)?" · Test entry":""}</span>
+          {page!=="matched" && <span className="mt-1 block text-xs">{ref}</span>}
+          <span className="mt-1 block text-xs text-stone-500">{fmtDate(item.invoiceDate)}</span>
+        </span>
+        <span className="text-right text-xs tabular-nums"><span className="block font-medium">{money(amount)} GST</span>
+          {gap!==null && <span className="mt-1 block text-stone-600">{gap?money(gap/100)+" difference":"GST matches"}</span>}
+        </span>
+        <ChevronRight size={14} className="text-stone-400"/>
+      </button>
+    </li>;
   };
-
-  return (
-    <Drawer open onClose={onClose} title={name || "Supplier name not in Tally"}
-      subtitle={gstin
-        ? <button type="button" title="Copy GSTIN" onClick={() => copy(gstin, "gstin")} className="inline-flex items-center gap-1.5 rounded text-[#6b6157] hover:text-[#1a1a1a] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c9a86a]">{gstin}{copied === "gstin" ? <Check className="h-3 w-3 text-[#065f46]" /> : <Copy className="h-3 w-3" />}</button>
-        : "No GSTIN"}
-      badges={badge ? <Pill tone={badge.tone}>{badge.label}</Pill> : undefined}
-      footer={<span className="flex items-center gap-2 text-[12px] text-[#6b6157]">
-        <button title="Previous supplier (↑)" disabled={onStep.pos <= 1} onClick={() => onStep.go(-1)} className={btn}><ChevronLeft className="h-3.5 w-3.5" />Previous</button>
-        <span className="tabular-nums">Supplier {onStep.pos} of {onStep.total}</span>
-        <button title="Next supplier (↓)" disabled={onStep.pos >= onStep.total} onClick={() => onStep.go(1)} className={btn}>Next<ChevronRight className="h-3.5 w-3.5" /></button>
-      </span>}>
-      <section className={`rounded-lg border-l-[3px] bg-[#fbfaf8] px-4 py-3 ${TONE_EDGE_COLOR[verdict.tone]}`}>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
-          <h3 className={`text-[15px] font-semibold ${TONE_TEXT[verdict.tone]}`}>{verdict.label}</h3>
-          <span className="text-right text-[15px] font-semibold tabular-nums">
-            {risk >= 1 && <span className="block text-[#991b1b]">{short(risk)} to check</span>}
-            {gain > 0 && <span className={`block text-[#0369a1] ${risk >= 1 ? "text-[12.5px] font-medium" : ""}`}>{short(gain)} portal GST</span>}
-          </span>
-        </div>
-        <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 text-[12.5px]">
-          <p className="text-[#3d3530]">{verdict.why}</p>
-          {lastDay && <span className="text-[#6b6157]">Check deadline for the original document</span>}
-        </div>
-      </section>
-
-      <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">{run.run.periods.length > 1 ? "All reconciled months" : periodLabel(run.run.periods[0])} · Linked records</h4>
+  const section=(target:typeof page,label:string,count?:number)=>
+    <button type="button" className="flex w-full items-center gap-2 py-3 text-left text-[13px] font-medium hover:text-emerald-800" onClick={()=>go(target)}>
+      {label}<span className="ml-auto text-stone-500">{count}</span><ChevronRight size={15} className="text-stone-400"/>
+    </button>;
+  const filtered=(page==="matched"?matched:context).filter(i=>[i.invoiceNo,i.books?.voucherNumber,i.g2b?.invoiceNo,pairs.get(i)?.invoiceNo,fmtDate(i.invoiceDate)]
+    .some(value=>value?.toLowerCase().includes(query.trim().toLowerCase())));
+  const title={overview:"",message:"Draft message",matched:"Matched invoices",other:"Other records",breakdown:"GST breakdown"}[page];
+  return <Drawer key={page} open onClose={page==="overview"?onClose:back} title={name||"Supplier"}
+    subtitle={<><button type="button" title="Copy GSTIN" onClick={()=>copy(gstin,"gstin")} className="inline-flex items-center gap-1">{gstin}{copied==="gstin"?<Check size={12}/>:<Copy size={12}/>}</button> · {single?periodLabel(run.run.periods[0]):"All reconciled months"}</>}
+    footer={page==="overview"?<div className="flex flex-wrap items-center gap-2">
+      <button className={btn} disabled={onStep.pos===1} onClick={()=>onStep.go(-1)} aria-label="Previous supplier"><ChevronLeft size={15}/></button>
+      <span className="text-xs text-stone-600">{onStep.pos} of {onStep.total}</span>
+      <button className={btn} disabled={onStep.pos===onStep.total} onClick={()=>onStep.go(1)} aria-label="Next supplier"><ChevronRight size={15}/></button>
+      {message && <button className={btnPrimary+" ml-auto"} onClick={()=>go("message")}>Draft message</button>}
+    </div>:page==="message"?<div className="flex items-center justify-between gap-2">
+      <button className={btn} onClick={back}>Back</button>
+      <button className={btnPrimary} disabled={!draft.trim()} onClick={()=>copy(draft,"message")}>
+        {copied==="message"?<><Check size={14}/>Copied</>:<><Copy size={14}/>Copy message</>}
+      </button></div>:undefined}>
+    {page!=="overview" && <>
+      <button className="mb-4 flex items-center gap-1 text-xs font-medium text-stone-600" onClick={back}><ChevronLeft size={14}/>Back to supplier</button>
+      <h3 className="mb-3 text-base font-semibold">{title}</h3>
+    </>}
+    {copied==="failed" && <p role="alert" className="mb-2 text-xs text-amber-900">Copy failed. Select the text and copy it manually.</p>}
+    {page==="overview" && <>
+      {matched.length===items.length ? <p className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm font-medium text-emerald-800"><Check size={16}/>All invoices matched</p>
+        : <div className="mb-5 grid grid-cols-2 divide-x divide-stone-200 rounded-xl bg-stone-50 py-3">
+          <div className="px-4 text-xs text-stone-600">Matched<strong className="mt-1 block text-xl text-emerald-800">{matched.length}</strong></div>
+          <div className="px-4 text-xs text-stone-600">Needs review<strong className="mt-1 block text-xl text-stone-900">{problems.length}</strong></div>
+        </div>}
+      {problems.length>0 && <ul className="divide-y divide-stone-200 overflow-hidden rounded-xl border border-stone-200">{problems.map(row)}</ul>}
+      <div className="mt-4 divide-y divide-stone-200">
+        {!!context.length && section("other","On hold, reviewed or other months",context.length)}
+        {!!matched.length && section("matched","View matched invoices",matched.length)}
+        {section("breakdown","View GST breakdown")}
+      </div>
+    </>}
+    {page==="message" && <>
+      <textarea aria-label="Supplier message" className="min-h-64 w-full resize-y rounded-xl border border-stone-300 p-4 text-[13px] leading-relaxed focus:outline-emerald-800"
+        rows={Math.min(20,draft.split("\n").length+3)} value={draft} onChange={e=>{setEdit({source:message,text:e.target.value});setCopied("");}}/>
+      <p className="mt-2 text-xs text-stone-600">Copy into WhatsApp or email. Nothing is sent here.</p>
+    </>}
+    {(page==="matched" || page==="other") && <>
+      <input type="search" aria-label="Search supplier invoices" placeholder="Search by number or date" className={inputCls+" mb-3 w-full"} value={query} onChange={e=>setQuery(e.target.value)}/>
+      {filtered.length?<ul className="divide-y divide-stone-200">{filtered.map(row)}</ul>:<p className="text-sm">No records found.</p>}
+    </>}
+    {page==="breakdown" && (
       <div className="overflow-x-auto rounded-[10px] border border-[#ece6dc] text-[12.5px] tabular-nums">
-        <div className="grid grid-cols-[minmax(0,1fr)_70px_110px_120px] bg-[#f7f4ef] px-3 py-2 text-[12px] font-semibold text-[#3d3530]">
+        <div className="grid grid-cols-[minmax(0,1fr)_48px_86px_86px] sm:grid-cols-[minmax(0,1fr)_70px_110px_120px] bg-[#f7f4ef] px-2 py-2 text-[10px] sm:text-xs font-semibold text-[#3d3530]">
           <span>Status</span><span className="text-right">Records</span><span className="text-right">GST in Tally</span><span className="text-right">GST in 2B</span>
         </div>
         {byStatus.map((s) => (
-          <div key={s.label} className="grid grid-cols-[minmax(0,1fr)_70px_110px_120px] border-t border-[#ece6dc] px-3 py-2">
+          <div key={s.label} className="grid grid-cols-[minmax(0,1fr)_48px_86px_86px] sm:grid-cols-[minmax(0,1fr)_70px_110px_120px] border-t border-[#ece6dc] px-2 py-2 text-[10px] sm:text-xs [overflow-wrap:anywhere]">
             <span className={`font-medium ${TONE_TEXT[s.tone]}`}>{s.label}</span>
             <span className="text-right text-[#1a1a1a]">{s.count}</span>
             <span className="text-right text-[#1a1a1a]">{s.hasBooks ? money(s.tally) : "—"}</span>
@@ -798,41 +960,9 @@ export function SupplierPanel({ run, gstin, badge, onClose, onStep }: {
         ))}
       </div>
 
-      {problems.length > 0 && (
-        <>
-          <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">Records that need review <span className="font-normal text-[#6b6157]">({problems.length})</span></h4>
-          <ul className="divide-y divide-[#ece6dc] rounded-[10px] border border-[#ece6dc]">{problems.map(row)}</ul>
-        </>
-      )}
-      {context.length > 0 && (
-        <details className="mt-4">
-          <summary className="cursor-pointer text-sm">Other periods, on hold or reviewed ({context.length})</summary>
-          <ul className="divide-y divide-stone-200">{context.map(row)}</ul>
-        </details>
-      )}
-      {matched.length > 0 && (
-        showMatched
-          ? <>
-              <h4 className="mb-2 mt-5 text-[13px] font-semibold text-[#1a1a1a]">Matched <span className="font-normal text-[#6b6157]">({matched.length})</span></h4>
-              <ul className="divide-y divide-[#ece6dc] rounded-[10px] border border-[#ece6dc]">{matched.map(row)}</ul>
-            </>
-          : <button onClick={() => setShowMatched(true)} className="mt-3 text-[12.5px] font-medium text-[#3d3530] underline decoration-dotted underline-offset-2">Show {matched.length} matched invoice{matched.length === 1 ? "" : "s"}</button>
-      )}
-
-      {message && (
-        <>
-          <div className="mb-2 mt-5 flex items-baseline justify-between gap-3">
-            <h4 className="text-[13px] font-semibold text-[#1a1a1a]">Message to send</h4>
-            <button onClick={() => copy(message, "message")} className={btn}>{copied === "message" ? <><Check className="h-3.5 w-3.5" />Copied</> : copied === "failed" ? "Copy failed" : <><Copy className="h-3.5 w-3.5" />Copy</>}</button>
-          </div>
-          <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap rounded-[10px] border border-[#ece6dc] bg-[#fbfaf8] px-3 py-2.5 font-sans text-[12.5px] leading-relaxed text-[#3d3530]">{message}</pre>
-          <p className="mt-1.5 text-[11.5px] text-[#6b6157]">Copy it into WhatsApp or email. Nothing is sent from here.</p>
-        </>
-      )}
-    </Drawer>
-  );
+    )}
+  </Drawer>;
 }
-
 
 function crossMonth(i: GstItem) {
   const period = i.books?.period ?? i.g2b?.laterBooking?.period;
@@ -884,20 +1014,28 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
       i.g2b?.supplierName,i.g2a?.supplierName].some(s=>s?.toLowerCase().includes(q)));
   const minGap=threshold==="custom"?custom:threshold;
   const aboveGap=(i:GstItem)=>!minGap || gstMagnitude(i,"gap",timesBooked(i))>Math.round(Number(minGap)*100);
-  const searched = run.items.filter(i=>includes(i) && aboveGap(i));
+  const pairs=reviewPairs(run.items);
+  const searched = run.items.filter(i=>{
+    const partner=pairs.get(i);
+    return (includes(i) || !!partner && includes(partner)) && aboveGap(i);
+  });
   const references = related.filter(i=>includes(i) && aboveGap(i));
   const dataset = main==="related" ? references : searched.filter(i=>inFilter(i,main));
-  const reasons = Array.from(new Set(dataset.flatMap(i=>issues.get(i)??[]))).sort()
-    .map(label=>["status:"+label,label]);
-  const special = GROUPS.find(g=>g.id===selectedReason)?.label ??
-    ({cross:"Cross-month links",double:"Possible doubled taxable value",check:"To investigate",rcm:"Reverse charge",timing:"Timing"} as Record<string,string>)[selectedReason];
-  if (selectedReason && !reasons.some(([id])=>id===selectedReason))
-    reasons.unshift([selectedReason,special ?? selectedReason.replace("status:","")]);
   const matches = (i:GstItem,id:string) => !id || (id==="double" ? doubleTaxable(i)
-    : id.startsWith("status:") ? issues.get(i)?.includes(id.slice(7)) : inFilter(i,id));
+    : id.startsWith("status:") ? !!issues.get(i)?.includes(id.slice(7)) : inFilter(i,id));
+  const scopeRows=main==="related" ? related : run.items.filter(i=>inFilter(i,main));
+  const menu=issueMenu(scopeRows,issues,main==="needs",matches);
+  const selectedLabel=menu.flatMap(g=>g.options).find(([id])=>id===selectedReason)?.[1];
+  // A decision can remove the last record in an active category.
+  const emptyLabel=selectedReason && !selectedLabel ?
+    reviewCategories.find(([id])=>id===selectedReason)?.[1] ??
+    ({cross:"Cross-month links",double:"Possible doubled taxable value","g:chase":"Unlinked Tally records"} as Record<string,string>)[selectedReason] ??
+    selectedReason.replace("status:","") : "";
   const rank = (i:GstItem) => ["check","rcm","timing","hold","done","matched"].indexOf(reviewQueue(i));
   const amount = (i:GstItem) => sort==="value" ? invoiceValue(i) : gstMagnitude(i,sort,timesBooked(i));
-  const items = dataset.filter(i=>matches(i,selectedReason)).sort((a,b)=>
+  const records=dataset.filter(i=>matches(i,selectedReason));
+  const visible=new Set(records);
+  const items = records.filter(i=>!i.g2b || !visible.has(pairs.get(i)!)).sort((a,b)=>
     (sort==="priority" ? rank(a)-rank(b) : sort==="date" ? (b.invoiceDate||"").localeCompare(a.invoiceDate||"") : 0) ||
     (sort==="supplier" || sort==="date" ? 0 : amount(b)-amount(a)) ||
     nameOf(a).localeCompare(nameOf(b)) || a.invoiceNo.localeCompare(b.invoiceNo,undefined,{numeric:true}));
@@ -912,16 +1050,20 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   const toggle = (id:"filters"|"summary")=>setPanel(panel===id ? null : id);
   return <div className="space-y-3">
     <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
-      <select aria-label="Invoice status" className={inputCls+" !h-9 min-w-0 w-full sm:!w-44 !font-semibold"} value={main}
+      <select aria-label="Invoice status" className={inputCls+" !h-9 min-w-0 w-full max-sm:col-span-2 sm:!w-44 !font-semibold"} value={main}
         onChange={e=>{setReason("");onBucket(e.target.value);}}>
         {tabs.map(([id,label])=><option key={id} value={id}>{label} ({id==="related" ? references.length : searched.filter(i=>inFilter(i,id)).length})</option>)}
       </select>
-        <select disabled={!reasons.length} aria-label="Issue type" title={reasons.find(([id])=>id===selectedReason)?.[1]} className={inputCls+" !h-9 min-w-0 truncate w-full sm:!w-52 max-sm:!px-1.5"} value={selectedReason}
+        <select disabled={!menu.length && !selectedReason} aria-label="Issue type" title={selectedLabel || emptyLabel || "All issue types"} className={inputCls+" !h-9 min-w-0 truncate w-full sm:!w-72 max-sm:col-span-2 max-sm:!px-1.5"} value={selectedReason}
           onChange={e=>selectReason(e.target.value)}>
           <option value="">All issue types</option>
-          {reasons.map(([id,label])=>[id,label,dataset.filter(i=>matches(i,id)).length] as const)
-            .filter(([id,,count])=>count || id===selectedReason).map(([id,label,count])=>
-              <option key={id} value={id}>{label} ({count})</option>)}
+          {emptyLabel && <option value={selectedReason}>{emptyLabel} (0)</option>}
+          {menu.map(group=><optgroup key={group.label} label={group.label}>
+            {group.options.map(([id,label])=>{
+              const count=dataset.filter(i=>matches(i,id)).length;
+              return <option key={id} value={id} disabled={!count && id!==selectedReason}>{label} ({count})</option>;
+            })}
+          </optgroup>)}
         </select>
       <div className="col-span-2 flex min-w-0 flex-1 items-center gap-2">
       <button className={btn+" !h-9 aria-expanded:bg-stone-200"} aria-label="Summary" title="Summary" aria-expanded={panel==="summary"} onClick={()=>toggle("summary")}>
@@ -945,7 +1087,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
       </div>
       <div className="mt-3 grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-2 border-t border-stone-100 pt-3 text-right tabular-nums max-sm:text-[11px]">
         <span className="text-left">Outstanding</span><span>Tally</span><span>Portal</span>
-        {[["check","To investigate"],["rcm","Reverse charge"],["timing","Different months"],["hold","On hold"]].map(([id,title])=>{
+        {[...reviewCategories,["hold","On hold"]].map(([id,title])=>{
           const rows = searched.filter(i=>reviewQueue(i)===id);
           const gross = (source:"tally"|"portal") => rows.reduce((sum,i)=>sum+Math.max(0,gstMagnitude(i,source,timesBooked(i))),0)/100;
           return rows.length>0 && <button key={id} className="col-span-3 grid grid-cols-subgrid items-center text-right hover:text-emerald-800"
@@ -986,11 +1128,11 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
           <option value="supplier">Supplier A–Z</option>
         </select>
     </div>}
-    {(query||selectedReason||filters.length>0) && <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-      <span aria-live="polite">{showLinks && !items.length ? "No matches in this list" : items.length+(items.length===1?" result":" results")}</span>
+    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
+      <span aria-live="polite">{showLinks && !items.length ? "No matches in this list" : records.length+(records.length===1?" record":" records")+(records.length!==items.length ? " · "+items.length+(main==="needs" ? (items.length===1?" review":" reviews") : (items.length===1?" row":" rows")) : "")}</span>
       {panel!=="filters" && filters.map((label,index)=><span key={index} className="max-w-full truncate rounded bg-stone-200/70 px-2 py-1">{label}</span>)}
-      <button onClick={reset} className="font-medium text-emerald-800 underline">Clear</button>
-    </div>}
+      {(query||selectedReason||filters.length>0) && <button onClick={reset} className="font-medium text-emerald-800 underline">Clear</button>}
+    </div>
     {doubled>0 && items.length>1 && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
       <span>In <b>{doubled} {doubled===1?"record":"records"}</b>, the Tally taxable value is about twice the GSTR-2B value. Check the import first.</span>
       {selectedReason!=="double" && <button className="font-medium underline underline-offset-2" onClick={()=>selectReason("double")}>Show only these</button>}

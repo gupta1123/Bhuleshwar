@@ -5,6 +5,10 @@ export type SupplierRecord = {
   gstin: string; name: string; items: GstItem[]; books: GstItem[]; portal: GstItem[];
 };
 
+export function supplierSource(row:SupplierRecord):SupplierSource {
+  return row.books.length ? (row.portal.length ? "both" : "books") : "portal";
+}
+
 export function supplierDirectory(runs: GstRun[], month?: string) {
   // Newest run owns each month, including a month that now has no documents.
   const owners = new Map<string,string>();

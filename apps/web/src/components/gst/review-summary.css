@@ -1,0 +1,53 @@
+.review-summary {
+  --review-line: #e5e7e2;
+  color: #202521;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.review-status, .review-evidence summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #885713;
+}
+.review-status.is-match { color: #12624f; }
+.review-summary h3 { margin: 8px 0 4px; font-size: clamp(18px, 2vw, 21px); letter-spacing: -.03em; line-height: 1.35; font-weight: 600; }
+.review-summary > p, .review-evidence > p { color: #58625b; }
+.review-document { margin-top: 21px; overflow: hidden; border: 1px solid var(--review-line); border-radius: 12px; }
+.review-ref { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 13px 16px; background: #f7f8f5; }
+.review-ref span { color: #616961; font-size: 12px; }
+.review-ref strong { display: block; font-size: 15px; font-weight: 600; user-select: all; }
+.review-document table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: right; font-variant-numeric: tabular-nums; }
+.review-document :is(td,th) { padding: 11px 16px; border-top: 1px solid var(--review-line); text-align: right; font-size: 14px; font-weight: 500; }
+.review-document th, .review-document .review-empty { color: #5e6862; font-size: 12px; font-weight: 400; }
+.review-document th:first-child { width: 28%; text-align: left; }
+.review-document .review-empty { background: #fafbf9; vertical-align: middle; }
+.review-gap, .review-gap th { color: #844708; background: #fff6e5; }
+.review-extra { border-top: 1px solid var(--review-line); font-size: 12px; padding: 12px; }
+.review-evidence { margin-top: 10px; }
+.review-evidence summary { color: #3d4a42; cursor: pointer; padding: 10px 0; }
+.review-evidence summary::-webkit-details-marker { display:none; }
+.review-evidence[open] summary svg { transform: rotate(90deg); }
+.review-evidence > p { margin-bottom: 12px; }
+@media (max-width: 520px) {
+  .review-document :is(td,th,.review-empty) { padding: 11px 5px; font-size: 11px; }
+  .review-ref { padding: 10px; }
+  .review-ref strong { font-size: 13px; }
+}
+
+tr.amount-row > :is(th,td) {
+  padding: 10px 16px;
+  border-top: 1px solid #eeeae5;
+  font-size: 13px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+tr.amount-row > th { text-align: left; color: #57534e; }
+tr.amount-total > :is(th,td) { font-weight: 600; color: inherit; }
+tr.amount-row.review-gap > th { color: inherit; }
+@media (max-width: 639px) {
+  tr.amount-row > :is(th,td) { padding: 9px 5px; font-size: 11px; }
+}

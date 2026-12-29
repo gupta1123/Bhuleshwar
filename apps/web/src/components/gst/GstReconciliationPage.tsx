@@ -319,6 +319,10 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
     ? { Review: { n: tab==="Review" ? 0 : openCount, tone: openCount ? "bad" : "stone" }, Suppliers: { n: directoryCount ?? supplierCount, tone: "stone" } }
     : {};
   const snapshot = scope?.connectionId==="local-snapshot";
+  const previewDecision: import("./GstViews").PreviewDecision | undefined = snapshot ? (key,decision,note,partner)=>setRun(current=>current && ({
+                  ...current, items:current.items.map(i=>(i.key===key || i.key===partner) && (i.period===period || i.g2b?.period===period)
+                    ? {...i,decision:{decision,note,pairedWith:partner && decision!=="reopen" ? (i.key===key?partner:key) : undefined,decided_by_name:"You (preview)",decided_at:new Date().toISOString()}} : i)
+                })) : undefined;
   const month = byPeriod.get(period);
   const status = (p:string) => {
     const m = byPeriod.get(p);
@@ -541,11 +545,8 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                 skipped={view.run.periods.reduce((n, p) => n + (byPeriod.get(p)?.books?.skippedNoGstin ?? 0), 0)}
                 onOpen={(id, gstin) => { setBucket(id ?? "needs"); setReviewQuery(gstin ?? ""); setTab("Review"); }} />}
               {view && tab === "Review" && <ReviewView key={period+":"+reviewKey} run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={openSetup} initialQuery={reviewQuery}
-                onPreview={snapshot ? (key,decision,note)=>setRun(current=>current && ({
-                  ...current, items:current.items.map(i=>i.key===key && (i.period===period || i.g2b?.period===period)
-                    ? {...i,decision:{decision,note,decided_by_name:"You (preview)",decided_at:new Date().toISOString()}} : i)
-                })) : undefined} />}
-              {run && tab === "Suppliers" && <SuppliersView key={period} active={active} latest={run} history={history} period={period} scope={scope} onCount={setDirectoryCount} />}
+                onPreview={previewDecision} />}
+              {run && tab === "Suppliers" && <SuppliersView key={period} active={active} latest={run} history={history} period={period} scope={scope} onCount={setDirectoryCount} onChanged={refreshRun} onPreview={previewDecision} />}
               {tab === "Connect" && <ConnectView scope={scope} />}
               {tab === "Settings" && <SettingsView scope={scope} />}
             </>

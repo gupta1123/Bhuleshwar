@@ -67,7 +67,7 @@ type Evidence = {
   entries:{date:string; type:string; number:string; kind:string; amount:number|null}[];
 };
 
-export function SupplierEvidence({item,scope,preview,runId}:{runId:string;item:GstItem;scope:GstScopeInput;preview:boolean}) {
+export function SupplierEvidence({item,scope,preview,runId,timing}:{timing?:boolean;runId:string;item:GstItem;scope:GstScopeInput;preview:boolean}) {
   const book = item.books ?? item.g2b?.laterBooking;
   const ledger = book?.supplierName;
   const [result,setResult] = useState<Evidence>();
@@ -115,7 +115,7 @@ export function SupplierEvidence({item,scope,preview,runId}:{runId:string;item:G
     } finally { if (!signal.aborted) setBusy(false); }
   }
   return <section className="mt-3 space-y-2 text-[12.5px] text-stone-700" aria-live="polite">
-    <p>{item.g2b?.itcAvailable==="N" ? "2B marks ITC unavailable. " : ""}Invoice-level ITC claim and eligibility unverified.</p>
+    {!timing && <p>{item.g2b?.itcAvailable==="N" ? "2B marks ITC unavailable. " : ""}Invoice-level ITC claim and eligibility unverified.</p>}
     {live && item.bucket!=="duplicate" && ledger && ledger!==item.gstin && ledger!=="—" && book?.invoiceNo && book.invoiceDate &&
       <button type="button" className={btn} disabled={busy} onClick={check}>{busy?"Checking Tally…":"Check bill references in Tally"}</button>}
     {message && <p>{message}</p>}

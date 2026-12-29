@@ -315,3 +315,29 @@ export function summaryDetail(i:GstItem, flags:string[], partner?:GstItem) {
   const value=gstMagnitude(i,compare ? "gap" : portal ? "portal" : "tally",1,partner);
   return {label,metric,value};
 }
+
+// A timing link alone never clears a review decision.
+// Only for groups already checked by timingOnly. Include adjacent Tally bookings.
+export function timingSummary(rows:GstItem[],periods:string[]){
+  const index=(period:string)=>Number(period.slice(0,4))*12+Number(period.slice(5));
+  let outside=0;
+  const offsets=rows.map(i=>{
+    const booked=(i.books??i.g2b?.laterBooking)?.period,reported=i.g2b?.period;
+    if(!booked||!reported)return 0;
+    if(!periods.includes(booked)||!periods.includes(reported))outside++;
+    return index(booked)-index(reported);
+  });
+  const offset=offsets[0];
+  const distance=Math.abs(offset);
+  const pattern=offset && offsets.every(n=>n===offset)
+    ? "Booked in Tally "+(distance===1?"one month":distance+" months")+(offset>0?" after":" before")+" the GSTR-2B month."
+    : "Tally and GSTR-2B show different months.";
+  return pattern+(outside?" "+outside+" outside the selected range.":"");
+}
+
+export function timingRange(item:GstItem, periods:string[]) {
+  const booked=(item.books ?? item.g2b?.laterBooking)?.period;
+  const reported=item.g2b?.period;
+  if(!booked || !reported || !timingOnly(item)) return "Check details";
+  return periods.includes(booked) && periods.includes(reported) ? "Both months selected" : "One month outside selection";
+}

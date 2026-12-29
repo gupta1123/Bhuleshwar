@@ -99,12 +99,12 @@ export const th = "sticky top-0 z-[1] h-9 whitespace-nowrap border-b border-[#e0
 export const td = "px-3 py-2 text-xs text-[#3d3530] align-middle";
 
 // Slide-over used for the invoice comparison.
-export function Drawer({ open, onClose, title, subtitle, badges, footer, children }: {
-  open: boolean; onClose: () => void; title: ReactNode; subtitle?: ReactNode; badges?: ReactNode; footer?: ReactNode; children: ReactNode;
+export function Drawer({ open, onClose, title, subtitle, badges, footer, leading, toolbar, children }: {
+  open: boolean; onClose: () => void; leading?: ReactNode; toolbar?: ReactNode; title: ReactNode; subtitle?: ReactNode; badges?: ReactNode; footer?: ReactNode; children: ReactNode;
 }) {
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
@@ -114,7 +114,8 @@ export function Drawer({ open, onClose, title, subtitle, badges, footer, childre
       <div className="fixed inset-0 z-[90] bg-[rgba(20,15,10,0.3)]" onClick={onClose} aria-hidden />
       <aside role="dialog" aria-modal="true" className="fixed bottom-0 right-0 top-0 z-[91] flex w-[760px] max-w-full sm:max-w-[96vw] flex-col border-l border-[#ded8d0] bg-white shadow-[-16px_0_44px_rgba(0,0,0,0.12)]">
         <div className="flex items-start justify-between gap-3 border-b border-[#ece6dc] px-[18px] py-4">
-          <div className="min-w-0">
+          {leading}
+          <div className="min-w-0 flex-1">
             <h2 className="text-[15px] font-semibold leading-snug text-[#1a1a1a]">{title}</h2>
             {subtitle && <p className="mt-1 text-[12.5px] text-[#6b6157]">{subtitle}</p>}
           </div>
@@ -123,7 +124,8 @@ export function Drawer({ open, onClose, title, subtitle, badges, footer, childre
             <button onClick={onClose} aria-label="Close" className="grid h-7 w-7 place-items-center rounded-lg text-[#6b6157] hover:bg-[#fbfaf8]"><X className="h-4 w-4" /></button>
           </div>
         </div>
-        <div className="flex-1 overflow-y-auto px-[18px] py-4">{children}</div>
+        {toolbar}
+        <div data-drawer-body className="flex-1 overflow-y-auto px-[18px] py-4">{children}</div>
         {footer && <div className="[body:has(#nl-badge-frame)_&]:mb-16 max-h-[46dvh] shrink-0 overflow-y-auto border-t border-[#ece6dc] bg-[#fbfaf8] px-[18px] pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">{footer}</div>}
       </aside>
     </>

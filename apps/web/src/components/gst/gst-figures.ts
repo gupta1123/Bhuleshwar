@@ -75,3 +75,49 @@ export function sourceFigures(run: GstRun) {
 export function monthlyItems(rows: GstItem[], periods: string[]): GstItem[] {
   return rows.filter(row => periods.includes(row.period));
 }
+
+// Matched status comes from the saved run. These labels explain the observed tax amounts.
+export function gstMatchKind(i:GstItem) {
+  const a=i.books,b=i.g2b;
+  if(!a || !b || a.duplicateBookings?.length) return "Other";
+  const components=["cgst","sgst","igst","cess"] as const;
+  if(components.some(k=>!Number.isFinite(a.tax[k])||!Number.isFinite(b.tax[k]))) return "Other";
+  if(components.every(k=>paise(a.tax[k])===paise(b.tax[k]))) return "Exact GST";
+  if(i.docType!=="inv" || !a.invoiceNo || a.invoiceNo!==b.invoiceNo ||
+    !a.invoiceDate || a.invoiceDate!==b.invoiceDate || !a.tax.taxable ||
+    paise(a.tax.taxable)!==paise(b.tax.taxable) || a.raw?.taxableValueVerified===false ||
+    a.raw?.baseReview || a.rcm || b.rcm || i.flags.length) return "Other";
+  const rounds=components.every(k=>paise(a.tax[k])===Math.round(paise(b.tax[k])/100)*100);
+  return rounds && documentTax(i,"books")===Math.round(documentTax(i,"g2b")/100)*100 ? "Rounding" : "Other";
+}
+
+export function supplierPosition(items:GstItem[],periods:string[]) {
+  const books=items.filter(i=>supplierTax(i,periods)!==null ||
+    (i.bucket==="duplicate" && !i.books?.duplicateBookings?.length && periods.includes(i.period)));
+  const portal=items.filter(i=>i.g2b && periods.includes(i.g2b.period??i.period));
+  const a=documentBreakdown(books,"books",periods),b=documentBreakdown(portal,"g2b");
+  const tally=books.length && !a.incomplete?a.total:null;
+  const reported=portal.length?b.total:null;
+  return {tally,reported,gap:tally!==null && reported!==null?tally-reported:null,
+    incomplete:a.incomplete,excluded:[...a.groups,...b.groups].some(g=>g.excluded)};
+}
+
+
+// Each reason is a net amount in paise. Keep the drill-down and its amount together.
+export function supplierDifference<T extends {gap:number}>(groups:Map<string,T>,gap:number|null) {
+  if(gap===null)return null;
+  const entries=Array.from(groups).filter(([,g])=>g.gap!==0)
+    .sort((a,b)=>Math.abs(b[1].gap)-Math.abs(a[1].gap));
+  if(!entries.length||entries.reduce((sum,[,g])=>sum+g.gap,0)!==gap)return null;
+  const directions=gap<0?[-1,1]:[1,-1];
+  const sections=directions.map(sign=>({
+    source:sign>0?"Tally":"GSTR-2B",
+    entries:entries.filter(([,g])=>Math.sign(g.gap)===sign)
+  })).filter(s=>s.entries.length);
+  return {
+    sections:sections.map(section=>({...section,
+      subtotal:section.entries.reduce((sum,[,g])=>sum+Math.abs(g.gap),0)
+    })),
+    net:Math.abs(gap)
+  };
+}

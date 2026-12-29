@@ -191,7 +191,10 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
       const withData = ready.months.filter((m) => m.books || m.gstr2b).map((m) => m.period);
       const start = fromRun.length ? fromRun : withData;
       const last = start.filter(p=>wanted.includes(p)).sort().pop();
-      if (last) setPeriods([last]);
+      if (last) {
+        const combined=snapshot && new URLSearchParams(window.location.search).get("months")==="all";
+        setPeriods(combined ? fromRun.filter(p=>financialYear(p)===financialYear(last)).sort() : [last]);
+      }
     }
   }, [years]);
 
@@ -315,8 +318,9 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
   }, [scope,pastId]);
 
   const active = pastId ? (past?.run.id===pastId ? past : null) : run;
-  const view = useMemo(()=>active?.run.periods.includes(period)?scopeRun(active,[period]):null,[active,period]);
-  const supplierCount = useMemo(()=>active ? supplierDirectory([active],period).rows.length : 0,[active,period]);
+  const multi=periods.length>1;
+  const view = useMemo(()=>active && periods.every(p=>active.run.periods.includes(p))?scopeRun(active,periods):null,[active,periods]);
+  const supplierCount = useMemo(()=>active ? supplierDirectory([active],periods).rows.length : 0,[active,periods]);
   const [directoryCount,setDirectoryCount] = useState<number|null>(null);
   const openCount = view?.items.filter(needsReview).length ?? 0;
   const hasHolds = view?.items.some(i=>reviewQueue(i)==="hold");
@@ -325,7 +329,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
     : {};
   const snapshot = scope?.connectionId==="local-snapshot";
   const previewDecision: import("./GstViews").PreviewDecision | undefined = snapshot ? (key,decision,note,partner)=>setRun(current=>current && ({
-                  ...current, items:current.items.map(i=>(i.key===key || i.key===partner) && (i.period===period || i.g2b?.period===period)
+                  ...current, items:current.items.map(i=>(i.key===key || i.key===partner) && (periods.includes(i.period) || periods.includes(i.g2b?.period??""))
                     ? {...i,decision:{decision,note,pairedWith:partner && decision!=="reopen" ? (i.key===key?partner:key) : undefined,decided_by_name:"You (preview)",decided_at:new Date().toISOString()}} : i)
                 })) : undefined;
   const month = byPeriod.get(period);
@@ -470,10 +474,13 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                 </Alert>
               )}
               {error && !setupOpen && <Alert tone="bad">{error}</Alert>}
-              {dataTab && <MonthBar period={period} years={years} status={status} select={select} action={action} update={view && !complete && !busy ? openSetup : undefined}
-                loadedData={view && complete && !busy ? {timestamp:importTime(lastImport),onAction:showData} : undefined} busy={!!busy}
-                storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={isAvailable(period)}/>}
-              {dataTab && view && !busy && !snapshot && !error && (!complete || staleSources.length>0) && <Alert tone="warn">
+              {dataTab && <MonthBar periods={periods} available={active?.run.periods.includes(period)?active.run.periods:run?.run.periods??[]} apply={selection=>{
+                if(selection.length===1) return select(selection[0]);
+                setPeriods(selection);setBucket("needs");setReviewQuery("");setError("");setReviewKey(k=>k+1);
+              }} period={period} years={years} status={status} select={select} action={action} update={!multi && view && !complete && !busy ? openSetup : undefined}
+                loadedData={!multi && view && complete && !busy ? {timestamp:importTime(lastImport),onAction:showData} : undefined} busy={!!busy}
+                storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={!multi && isAvailable(period)}/>}
+              {dataTab && !multi && view && !busy && !snapshot && !error && (!complete || staleSources.length>0) && <Alert tone="warn">
                 {!complete && <>Missing sources · {missingSources.map(k=>SOURCE_LABEL[k]).join(", ")}. Complete the import. </>}
                 {staleSources.length>0 && <>Updated since matching · {staleSources.map(k=>SOURCE_LABEL[k]).join(", ")}. <button className="underline" onClick={()=>showData("recalculate")}>Recalculate from saved data</button></>}
               </Alert>}
@@ -556,12 +563,12 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                   : state === "Ready to match" ? "Tally and GSTR-2B are saved. Check the sources before matching invoices."
                   : "Start reconciliation to compare Tally purchases with GST records. You can check the estimated GST calls before importing."}</p>
               </div>}
-              {view && tab === "Overview" && <OverviewView run={view} wholeRun={view === active} onRun={openSetup}
+              {view && tab === "Overview" && <OverviewView onMonth={select} run={view} wholeRun={view === active} onRun={openSetup}
                 skipped={view.run.periods.reduce((n, p) => n + (byPeriod.get(p)?.books?.skippedNoGstin ?? 0), 0)}
                 onOpen={(id, gstin) => { setBucket(id ?? "needs"); setReviewQuery(gstin ?? ""); setTab("Review"); }} />}
-              {view && tab === "Review" && <ReviewView key={period+":"+reviewKey} run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={openSetup} initialQuery={reviewQuery}
+              {view && tab === "Review" && <ReviewView key={periods.join()+":"+reviewKey} run={view} scope={scope} bucket={bucket} onBucket={setBucket} onChanged={refreshRun} onRun={openSetup} initialQuery={reviewQuery}
                 onPreview={previewDecision} />}
-              {run && tab === "Suppliers" && <SuppliersView key={period} active={active} latest={run} history={history} period={period} scope={scope} onCount={setDirectoryCount} onChanged={refreshRun} onPreview={previewDecision} />}
+              {run && tab === "Suppliers" && <SuppliersView key={periods.join()} periods={periods} active={active} latest={run} history={history} period={period} scope={scope} onCount={setDirectoryCount} onChanged={refreshRun} onPreview={previewDecision} />}
               {!restricted && tab === "Connect" && <ConnectView scope={scope} />}
               {!restricted && tab === "Settings" && <SettingsView scope={scope} />}
             </>

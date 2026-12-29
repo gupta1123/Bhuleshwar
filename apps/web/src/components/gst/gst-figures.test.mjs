@@ -1,7 +1,7 @@
 import {relatedReports} from "./invoice-review.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {documentBreakdown, sourceFigures, monthlyItems, supplierTax} from "./gst-figures.ts";
+import {supplierDifference,gstMatchKind,supplierPosition,documentBreakdown, sourceFigures, monthlyItems, supplierTax} from "./gst-figures.ts";
 
 function item(docType, igst, extra = {}) {
   const side = {tax:{igst}, ...extra};
@@ -67,4 +67,51 @@ test("duplicate vouchers use actual amounts and booking months, older results re
   assert.equal(documentBreakdown([row],"books").total,22000);
   assert.equal(supplierTax(row,["2026-10"]),10000);
   assert.equal(documentBreakdown([row],"books",["2026-11"]).total,12000);
+});
+
+test("rounding requires the same invoice, date, base and individually rounded components",()=>{
+ const side={invoiceNo:"1",invoiceDate:"2026-10-01",tax:{cgst:0,sgst:0,cess:0,taxable:100,igst:18}};
+ const row={docType:"inv",flags:[],books:side,g2b:{...side,tax:{...side.tax,igst:18.28}}};
+ assert.equal(gstMatchKind(row),"Rounding");
+ assert.equal(gstMatchKind({...row,g2b:side}),"Exact GST");
+ assert.equal(gstMatchKind({...row,books:{...side,invoiceNo:"2"}}),"Other");
+ assert.equal(gstMatchKind({...row,books:{...side,tax:{...side.tax,taxable:101}}}),"Other");
+ assert.equal(gstMatchKind({...row,books:{...side,tax:{...side.tax,igst:19}}}),"Other");
+});
+test("supplier comparison preserves missing sides, timing, note signs and offsets",()=>{
+ const a={...item("inv",50),period:"2026-10"};
+ a.g2b={...a.books,period:"2026-11"};
+ const note={...item("crn",10),period:"2026-10",g2b:null};
+ const periods=["2026-10","2026-11"];
+ assert.equal(supplierPosition([a,note],periods).gap,-1000);
+ assert.equal(supplierPosition([a,note],[periods[0]]).gap,null);
+ assert.equal(supplierPosition([a,note],[periods[1]]).reported,5000);
+ assert.equal(supplierPosition([a],periods).gap,0);
+});
+
+
+test("supplier differences lead with the higher source and sort net contributions by size",()=>{
+  const groups=new Map([["Months",{gap:26}],["Portal",{gap:-9310856}],["Books",{gap:785400}],["Matched",{gap:0}]]);
+  const result=supplierDifference(groups,-8525430);
+  assert.equal(result.net,8525430);
+  assert.deepEqual(result.sections.map(s=>s.subtotal),[9310856,785426]);
+  assert.deepEqual(result.sections.map(s=>[s.source,...s.entries.map(([k])=>k)]),[["GSTR-2B","Portal"],["Tally","Books","Months"]]);
+  groups.delete("Portal");
+  assert.deepEqual(supplierDifference(groups,785426).sections.map(s=>s.source),["Tally"]);
+  assert.equal(supplierDifference(groups,null),null);
+  assert.equal(supplierDifference(groups,785425),null);
+});
+test("show offsetting groups only if there is an actual contribution",()=>{
+  const g=new Map([["a",{gap:0}]]);
+  assert.equal(supplierDifference(g,0),null);
+  g.set("b",{gap:5});g.set("c",{gap:-5});
+  assert.equal(supplierDifference(g,0).sections.length,2);
+});
+
+test("large opposite contributions reconcile to the small M M Traders gap in paise",()=>{
+  const rows=new Map([["No Tally link",{gap:-11512936}],["Confirm reference",{gap:-960}],
+    ["Tally only",{gap:11513000}],["Invoice numbers differ",{gap:566}]]);
+  const {sections,net}=supplierDifference(rows,-330);
+  assert.deepEqual(sections.map(s=>s.subtotal),[11513896,11513566]);
+  assert.equal(sections[0].subtotal-sections[1].subtotal,net);
 });

@@ -120,7 +120,14 @@ test("compare explicit GST ledger labels only with a single portal rate",()=>{
   assert.ok(!rateConflict({raw:{itms:[...portal.raw.itms,...portal.raw.itms]}},lines));
 });
 
-import {timingOnly} from "./invoice-review.ts";
+import {timingOnly,timingSummary} from "./invoice-review.ts";
+test("supplier timing summary respects the year boundary, adjacent bookings and mixed directions",()=>{
+ const row={g2b:{period:"2026-12",laterBooking:{period:"2027-01"}}};
+ const earlier={books:{period:"2026-11"},g2b:{period:"2026-12"}};
+ assert.match(timingSummary([row],["2026-12"]),/one month after.*1 outside/);
+ assert.match(timingSummary([earlier],["2026-12"]),/one month before/);
+ assert.equal(timingSummary([row,earlier],["2026-11","2026-12","2027-01"]),"Tally and GSTR-2B show different months.");
+});
 test("compact month comparison only for verified timing-only matches",()=>{
  const book={period:"2026-09",invoiceNo:"2950",invoiceDate:"2026-09-06",tax:{taxable:1783372,cgst:0,sgst:0,igst:321007,cess:0}};
  const portal={...book,period:"2026-10",itcAvailable:"Y",tax:{...book.tax,igst:321006.96},laterBooking:book};

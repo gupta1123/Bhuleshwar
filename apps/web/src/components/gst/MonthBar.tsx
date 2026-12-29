@@ -55,12 +55,17 @@ function MonthOptions({data,canMark,reviewed,toggle,failed}:{
   );
 }
 
-export function MonthBar({period,years,status,select,action,update,loadedData,busy,storageKey,canMark}:{
+export function MonthBar({period,periods,available,apply,years,status,select,action,update,loadedData,busy,storageKey,canMark}:{
+  periods:string[]; available:string[]; apply:(months:string[])=>void;
   period:string; years:number[]; status:(p:string)=>string; select:(p:string)=>void;
   action?: { label:string; onClick:()=>void };
   update?:()=>void; loadedData?:LoadedData; busy:boolean; storageKey:string; canMark:boolean;
 }) {
   const [open,setOpen] = useState(false);
+  const [multi,setMulti]=useState(false);
+  const [draft,setDraft]=useState<string[]>([]);
+  const grouped=periods.length>1;
+  const first=periods[0], last=periods[periods.length-1];
   const [year,setYear] = useState(financialYear(period));
   const [marked,setMarked] = useState<string[]>([]);
   const [failed,setFailed] = useState(false);
@@ -81,7 +86,14 @@ export function MonthBar({period,years,status,select,action,update,loadedData,bu
     return ()=>{document.removeEventListener("mousedown",outside);document.removeEventListener("keydown",escape);};
   },[open]);
   const sequence = years.flatMap(monthsOf);
-  const index = sequence.indexOf(period);
+  const index = sequence.indexOf(first);
+  const end=sequence.indexOf(last);
+  const continuous=end-index===periods.length-1;
+  const label=!grouped?periodLabel(period):!continuous?periods.length+" months":
+    (first.slice(0,4)===last.slice(0,4)?periodLabel(first).split(" ")[0]:periodLabel(first))+" – "+periodLabel(last);
+  const yearMonths=monthsOf(year);
+  const eligible=yearMonths.filter(m=>available.includes(m));
+  const finish=(months:string[])=>{apply([...months].sort());setOpen(false);trigger.current?.focus();};
   const reviewed = marked.includes(period);
   function toggle() {
     const next = reviewed ? marked.filter(p=>p!==period) : [...marked,period];
@@ -92,34 +104,49 @@ export function MonthBar({period,years,status,select,action,update,loadedData,bu
   return <div className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
     <div className="contents sm:flex sm:flex-wrap sm:items-center sm:gap-x-4 sm:gap-y-2">
       <div className="relative flex shrink-0 items-center max-sm:w-full max-sm:justify-between rounded-lg border border-stone-300 bg-white p-0.5" ref={root}>
-        <button className={arrow} aria-label="Previous month" disabled={busy || index<=0} onClick={()=>{setOpen(false);select(sequence[index-1]);}}><ChevronLeft size={17}/></button>
-        <button ref={trigger} className="flex h-9 whitespace-nowrap items-center gap-2 px-2 font-semibold hover:bg-stone-50" disabled={busy} aria-expanded={open}
-          onClick={()=>{setYear(financialYear(period));setOpen(!open);}}>
-          {periodLabel(period)} <span className="border-l pl-2 text-xs font-normal text-stone-600">{fy(financialYear(period))}</span><ChevronDown size={14}/>
+        {!grouped && <button className={arrow} aria-label="Previous month" disabled={busy || index<=0} onClick={()=>{setOpen(false);select(sequence[index-1]);}}><ChevronLeft size={17}/></button>}
+        <button ref={trigger} className="flex h-9 flex-1 justify-center whitespace-nowrap items-center gap-2 px-2 font-semibold hover:bg-stone-50" disabled={busy} aria-expanded={open}
+          onClick={()=>{setDraft(periods);setMulti(grouped);setYear(financialYear(period));setOpen(!open);}}>
+          {label} <span className="border-l pl-2 text-xs font-normal text-stone-600">{fy(financialYear(period))}</span><ChevronDown size={14}/>
         </button>
-        <button className={arrow} aria-label="Next month" disabled={busy || index===sequence.length-1} onClick={()=>{setOpen(false);select(sequence[index+1]);}}><ChevronRight size={17}/></button>
+        {!grouped && <button className={arrow} aria-label="Next month" disabled={busy || index===sequence.length-1} onClick={()=>{setOpen(false);select(sequence[index+1]);}}><ChevronRight size={17}/></button>}
         {open && <div className="absolute left-0 top-full z-30 mt-2 max-h-[65vh] w-[min(25rem,calc(100vw-2.5rem))] overflow-auto rounded-xl border border-stone-200 bg-white p-3 shadow-xl">
           <div className="mb-3 flex items-center justify-between">
-            <b>Choose month</b>
-            <select className="rounded-md border bg-white p-1.5" aria-label="Financial year" value={year} onChange={e=>setYear(Number(e.target.value))}>
+            <div className="inline-flex rounded-lg bg-stone-100 p-1 text-xs">{[false,true].map(mode=>
+              <button key={String(mode)} aria-pressed={multi===mode} className="rounded-md px-2.5 py-1.5 font-medium aria-pressed:bg-white aria-pressed:shadow-sm"
+                onClick={()=>setMulti(mode)}>{mode?"Multiple":"Single"}</button>)}</div>
+            <select className="rounded-md border bg-white p-1.5" aria-label="Financial year" value={year} onChange={e=>{setYear(Number(e.target.value));setDraft([]);}}>
               {years.map(y=><option key={y} value={y}>{fy(y)}</option>)}
             </select>
           </div>
-          <div className="grid grid-cols-3 gap-1.5">{monthsOf(year).map(p=>{
+          {multi && <div className="mb-3 flex gap-1.5">
+            {["All FY","Q1","Q2","Q3","Q4"].map((text,n)=>{
+              const months=n?yearMonths.slice((n-1)*3,n*3):yearMonths;
+              const saved=months.filter(m=>eligible.includes(m));
+              return <button key={text} disabled={!saved.length} className="flex-1 whitespace-nowrap rounded-md border border-stone-200 px-1 py-1.5 text-xs hover:bg-stone-50 disabled:opacity-35"
+                title={saved.length+" of "+months.length+" months available"} onClick={()=>setDraft(saved)}>{text}{!!saved.length && saved.length<months.length && <span className="block text-[10px] text-stone-600">{saved.length}/{months.length}</span>}</button>;
+            })}
+          </div>}
+          <div className="grid grid-cols-3 gap-1.5">{yearMonths.map(p=>{
+            const chosen=multi?draft.includes(p):!grouped && period===p;
             const state = status(p);
-            return <button key={p} aria-pressed={p===period} className={"rounded-lg border py-2 hover:border-emerald-700 "+(p===period?"border-emerald-700 bg-emerald-50":"border-stone-200")}
-              onClick={()=>{select(p);setOpen(false);trigger.current?.focus();}}>
-              <strong>{periodLabel(p).split(" ")[0]}</strong>
+            return <button key={p} disabled={multi&&!eligible.includes(p)} aria-pressed={chosen} className={"rounded-lg border py-2 enabled:hover:border-emerald-700 disabled:opacity-40 "+(chosen?"border-emerald-700 bg-emerald-50":"border-stone-200")}
+              onClick={()=>multi?setDraft(chosen?draft.filter(m=>m!==p):[...draft,p].sort()):finish([p])}>
+              <strong>{multi&&chosen?"✓ ":""}{periodLabel(p).split(" ")[0]}</strong>
               <span className={"block text-[11px] "+(state==="Needs review"?"text-amber-800":"text-stone-600")}>{state}</span>
               {marked.includes(p) && <span className="block text-[11px] text-emerald-800">Reviewed externally</span>}
             </button>;
           })}</div>
-          <p className="mt-3 text-xs text-stone-600">Switching months uses saved data only.</p>
+          {multi ? <div className="mt-3 flex items-center justify-between gap-2 border-t pt-3">
+            <div className="text-xs text-stone-600"><strong className="text-stone-900">{draft.length} selected · {eligible.length} available</strong>
+              <p className="mt-1">Saved results from one run.</p></div>
+            <button className={btnPrimary} disabled={!draft.length} onClick={()=>finish(draft)}>Apply</button>
+          </div> : <p className="mt-3 text-xs text-stone-600">Switching months uses saved data only.</p>}
         </div>}
       </div>
       <div aria-live="polite" className="flex flex-wrap items-center gap-2 text-xs">
-        <span className={"rounded-md px-2 py-1 font-medium "+(status(period)==="Needs review" ? "bg-amber-100/70 text-amber-900" : "bg-stone-200/60 text-stone-700")}>{status(period)}</span>
-        {reviewed && <span className="text-emerald-800">Reviewed externally</span>}
+        {grouped ? <span className="font-medium text-emerald-800">{continuous?periods.length+" months":periods.map(m=>periodLabel(m).split(" ")[0]).join(", ")}</span> : <span className={"rounded-md px-2 py-1 font-medium "+(status(period)==="Needs review" ? "bg-amber-100/70 text-amber-900" : "bg-stone-200/60 text-stone-700")}>{status(period)}</span>}
+        {!grouped && reviewed && <span className="text-emerald-800">Reviewed externally</span>}
         {failed && <span>Browser storage unavailable</span>}
       </div>
     </div>

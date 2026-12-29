@@ -41,3 +41,10 @@ test("a duplicate voucher in another booking month keeps its supplier visible",(
  assert.equal(result.tally,1);
  assert.equal(result.rows[0].items.length,1);
 });
+test("a custom selection counts a cross-month invoice once and excludes other months",()=>{
+  const dec="2026-12";
+  const other={...row,key:"y",gstin:"Y",period:dec,books:{period:dec},g2a:null,g2b:null};
+  const directory=supplierDirectory([run("abc",[oct,nov,dec],[row,other])],[oct,nov]);
+  assert.deepEqual(directory.periods,[oct,nov]);
+  assert.deepEqual([directory.rows.length,directory.both,directory.rows[0].items.length],[1,1,1]);
+});

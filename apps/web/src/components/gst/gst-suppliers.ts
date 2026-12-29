@@ -9,14 +9,14 @@ export function supplierSource(row:SupplierRecord):SupplierSource {
   return row.books.length ? (row.portal.length ? "both" : "books") : "portal";
 }
 
-export function supplierDirectory(runs: GstRun[], month?: string) {
+export function supplierDirectory(runs: GstRun[], month?: string|string[]) {
   // Newest run owns each month, including a month that now has no documents.
   const owners = new Map<string,string>();
   const suppliers = new Map<string,SupplierRecord>();
   const seen = new Map<string,Set<string>>();
   for (const run of runs) {
     for (const p of run.run.periods) {
-      if ((!month || month === p) && !owners.has(p)) owners.set(p, run.run.id);
+      if ((!month || (Array.isArray(month)?month.includes(p):month===p)) && !owners.has(p)) owners.set(p, run.run.id);
     }
     const names = new Map(run.run.totals.suppliers.map(s => [s.gstin,s.name]));
     for (const item of run.items) {

@@ -24,10 +24,10 @@ function matchStatus(invoices: number, open: number, kind: "normal" | "shift" | 
 
 type Supplier = { gstin: string; legalName: string | null; tradeName: string | null; status: string; taxpayerType: string; verifiedAt: string; warning: string | null };
 
-export function SuppliersView({ active, latest, history, period, scope, onCount, onChanged, onPreview }: {
+export function SuppliersView({ periods, active, latest, history, period, scope, onCount, onChanged, onPreview }: {
   onChanged:()=>Promise<void>; onPreview?:import("./GstViews").PreviewDecision;
   onCount: (count:number|null)=>void;
-  active: GstRun | null; latest: GstRun; history: {id:string;periods:string[]}[]; period:string; scope:GstScopeInput;
+  periods:string[]; active: GstRun | null; latest: GstRun; history: {id:string;periods:string[]}[]; period:string; scope:GstScopeInput;
 }) {
   const [all,setAll] = useState(false);
   const [source,setSource] = useState<"all" | SupplierSource>("all");
@@ -56,8 +56,8 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
       }).catch(()=>{if(!stopped)setFailed(true);});
     return ()=>{stopped=true;};
   },[waiting,failed,saved,targets,scope,latest]);
-  const directory = useMemo(() => all ? supplierDirectory(saved) : supplierDirectory(active ? [active] : [],period),
-    [all,saved,active,period]);
+  const directory = useMemo(() => all ? supplierDirectory(saved) : supplierDirectory(active ? [active] : [],periods),
+    [all,saved,active,periods]);
   useEffect(()=>{
     onCount(waiting ? 0 : directory.rows.length);
     return ()=>onCount(null);
@@ -123,7 +123,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
           {[false,true].map(value=><button key={String(value)} aria-pressed={all===value}
             onClick={()=>{setAll(value);setOpenGstin(null);setSource("all");}}
             className={`rounded-md px-3 py-1.5 text-[13px] font-medium ${all===value?"bg-[#302a25] text-white":"text-stone-600 hover:bg-stone-100"}`}>
-            {value?"All months":"This month"}</button>)}
+            {value?"All months":periods.length>1?"Selected months":"This month"}</button>)}
         </div>
         <input type="search" className={inputCls+" w-full sm:max-w-[300px]"} value={query}
           onChange={e=>setQuery(e.target.value)} aria-label="Search suppliers" placeholder="Search supplier or GSTIN" />
@@ -138,7 +138,7 @@ export function SuppliersView({ active, latest, history, period, scope, onCount,
           </button>)}
         </div>
         <p aria-live="polite" className="border-t border-stone-100 px-4 py-2 text-xs text-stone-600">
-          {all ? <span title={directory.periods.map(periodLabel).join(", ")}>{directory.periods.length} reconciled {directory.periods.length===1?"month":"months"}</span> : periodLabel(period)}
+          {all ? <span title={directory.periods.map(periodLabel).join(", ")}>{directory.periods.length} reconciled {directory.periods.length===1?"month":"months"}</span> : periods.length>1?periods.length+" selected months":periodLabel(period)}
           {" · "}{explanation[source]}
         </p>
       </div>

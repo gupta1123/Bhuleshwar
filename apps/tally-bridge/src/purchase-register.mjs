@@ -166,7 +166,7 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
     const tax = { taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 };
     const rates = new Map();
     const costs = [];
-    let voucherNet = 0, partyLines = 0, partyAmount = 0;
+    let voucherNet = 0, partyLines = 0, partyAmount = 0, hasOffset = false;
     let extra = 0, output = false, ambiguous = false;
     for (const entry of voucherEntries(block)) {
       const ledgerName = field(entry, "LEDGERNAME");
@@ -175,7 +175,12 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       const amount = Number(field(entry, "AMOUNT")) || 0;
       if (!amount) continue;
       voucherNet += amount;
-      if (ledgerName.toLowerCase()===party.toLowerCase()) { partyLines++; partyAmount=amount; }
+      if (party && ledgerName.toLowerCase() === party.toLowerCase()) {
+        partyLines++;
+        partyAmount = amount;
+        continue;
+      }
+      if (base === "purchase" ? amount > 0 : amount < 0) hasOffset = true;
       if (kind && kind !== "taxable" && /\boutput\b/i.test(ledgerName)) {
         output = true;
         continue;
@@ -220,6 +225,11 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       baseReview = {purchaseBase, costs, candidate,
         reason: fits(candidate,100) ? "rounding" : "split"};
     }
+    // GST without a reliable purchase base does not establish invoice value.
+    // Keep the party posting separate. Withholding can make it net of TDS.
+    const unknownBase = !!baseReview || (tax.taxable === 0 && taxSum + tax.cess > 0);
+    const partyValue = partyLines === 1 && (base === "purchase" ? partyAmount > 0 : partyAmount < 0)
+      ? round2(Math.abs(partyAmount)) : null;
     const narration = field(block, "NARRATION");
     vouchers.push({
       voucherNumber: number,
@@ -234,7 +244,11 @@ export function parsePurchaseRegister(dayBookXml, { ledgers, groups, voucherType
       ...(baseReview ? {baseReview} : {}),
       taxableValue: tax.taxable, cgst: tax.cgst, sgst: tax.sgst, igst: tax.igst, cess: tax.cess,
       roundOff: 0,
-      grandTotal: round2(tax.taxable + taxSum + tax.cess),
+      ...(partyValue !== null ? {partyAmount: partyValue} : {}),
+      ...(unknownBase ? {taxableValueVerified: false} : {}),
+      grandTotal: unknownBase || (!tax.taxable && !taxSum && !tax.cess && partyValue !== null)
+        ? (!hasOffset && round2(voucherNet) === 0 ? partyValue : null)
+        : round2(tax.taxable + taxSum + tax.cess),
       natureOfTransaction: base === "debit note" ? "Debit Note" : "Purchase",
       // Tally has no "claimed in 3B" flag; a booking alone cannot establish eligibility.
       itcClaimedIn3B: null,

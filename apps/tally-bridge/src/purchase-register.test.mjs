@@ -31,6 +31,24 @@ function voucher({ type = "Purchase", date = "20260915", no = "1", ref = "INV/1"
 }
 const run = (...vouchers) => parsePurchaseRegister(`<ENVELOPE>${vouchers.join("")}</ENVELOPE>`, { ledgers, groups, voucherTypes, period: "2026-09" });
 
+test("3438 preserves the supplier amount without treating office expenses as taxable", () => {
+  const local = new Map(ledgers);
+  local.set("office expenses", {name:"Office Expenses", parent:"Indirect Expenses"});
+  const expenses = [["Office Expenses",-8096],["Input ITC CGST 9%",-202],["Input ITC SGST 9%",-202]];
+  const extract = lines => parsePurchaseRegister(voucher({no:"3438",lines}), {
+    ledgers: local, groups, voucherTypes, period:"2026-09",
+  }).vouchers[0];
+  const bill = extract([["Vertex Industrial",8500],...expenses]);
+  assert.equal(bill.taxableValueVerified, false);
+  assert.deepEqual([bill.taxableValue,bill.partyAmount,bill.grandTotal],[0,8500,8500]);
+  assert.equal(extract(expenses).grandTotal,null);
+  assert.equal(extract([["Vertex Industrial",8400],...expenses]).grandTotal,null);
+  const net = extract([["Vertex Industrial",8492],["TDS 194Q",8],...expenses]);
+  assert.deepEqual([net.partyAmount,net.grandTotal],[8492,null]);
+  const gross = extract([["Vertex Industrial",1179],["Steel Purchase",-1000],["Input ITC IGST 18%",-180],["TDS 194Q",1]]);
+  assert.deepEqual([gross.partyAmount,gross.grandTotal],[1179,1180]);
+});
+
 test("taxable comes from purchase accounts, including sub-groups and inventory allocations", () => {
   const { vouchers } = run(voucher({
     lines: [["Vertex Industrial", "1180"], ["Input ITC CGST 9%", "-90"], ["Input ITC SGST 9%", "-90"]],
@@ -198,4 +216,11 @@ test("mixed expenses remain provisional and need a balanced voucher",()=>{
   assert.equal(ok.taxableValue,0);
   assert.deepEqual(ok.baseReview,{purchaseBase:0,costs:[6946,225],candidate:7171,reason:"split"});
   assert.equal(bad.baseReview,undefined);
+});
+
+test("zero tax expense preserves the balanced party total without inventing a tax base",()=>{
+  const [v]=run(voucher({lines:[["Vertex Industrial",95902],["Diesel",-95902]]})).vouchers;
+  assert.equal(v.taxableValue,0);
+  assert.equal(v.grandTotal,95902);
+  assert.equal(v.partyAmount,95902);
 });

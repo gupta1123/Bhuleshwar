@@ -24,7 +24,7 @@ function MonthOptions({data,canMark,reviewed,toggle,failed}:{
 }) {
   const [open,setOpen] = useState(false);
   const options = [
-    {id:"sources",label:"View data sources",Icon:Database},
+    {id:"sources",label:"Data sources",Icon:Database},
     {id:"refresh",label:"Refresh from Tally",Icon:RefreshCw},
     {id:"recalculate",label:"Recalculate",Icon:Calculator},
   ] as const;
@@ -33,21 +33,21 @@ function MonthOptions({data,canMark,reviewed,toggle,failed}:{
       <PopoverTrigger asChild>
         <button className={btn+" !px-2"} aria-label="Data options"><Ellipsis size={17}/></button>
       </PopoverTrigger>
-      <PopoverContent align="end" collisionPadding={12} aria-label="Data options" className="w-[min(17rem,calc(100vw-2rem))] rounded-xl border-stone-200 bg-white p-1.5 text-stone-800">
+      <PopoverContent align="end" collisionPadding={12} aria-label="Data options" className="w-[min(16rem,calc(100vw-2rem))] rounded-xl border-stone-200 bg-white p-1.5 text-stone-800">
         {data && <>
-          <div className="mb-1 border-b border-stone-200 px-3 py-2 text-xs text-stone-600">
-            <span className="flex items-center gap-1 font-medium text-[#15614f]"><CheckCircle2 size={14}/>Data loaded</span>
-            {data.timestamp && <p className="mt-1">Last import · {data.timestamp}</p>}
+          <div className="mb-1 border-b border-stone-200 px-2.5 py-2 text-xs text-stone-600">
+            {data.timestamp ? "Imported "+data.timestamp : "Data loaded"}
           </div>
-          {options.map(({id,label,Icon})=><button key={id} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[13px] hover:bg-stone-100 focus-visible:bg-stone-100"
-            onClick={()=>{setOpen(false);data.onAction(id);}}><Icon size={15}/>{label}</button>)}
-          <p className="px-3 pb-2 text-xs text-stone-600">No GST calls</p>
+          {options.map(({id,label,Icon})=><button key={id} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-stone-100 focus-visible:bg-stone-100"
+            onClick={()=>{setOpen(false);data.onAction(id);}}><Icon className="text-stone-500" size={15}/>{label}
+              {id==="recalculate" && <span className="ml-auto text-xs text-stone-500">0 GST calls</span>}</button>)}
         </>}
         {canMark && <div className={data ? "border-t border-stone-200 pt-1" : ""}>
-          <button disabled={failed} className="w-full rounded-lg px-3 py-2 text-left text-[13px] hover:bg-stone-100 disabled:opacity-60"
+          <button disabled={failed} aria-pressed={reviewed} className="flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-stone-100 disabled:opacity-60"
             onClick={()=>{toggle();setOpen(false);}}>
-            {reviewed ? "Undo external review" : "Mark reviewed externally"}
-            <span className="block text-xs text-stone-600">{failed ? "Browser storage unavailable" : "This browser only"}</span>
+            <CheckCircle2 size={15} className={reviewed?"mt-0.5 text-emerald-700":"mt-0.5 text-stone-500"}/>
+            <span>{reviewed ? "Undo external review" : "Mark reviewed externally"}
+            <span className="block text-xs text-stone-600">{failed ? "Browser storage unavailable" : "This browser only"}</span></span>
           </button>
         </div>}
       </PopoverContent>

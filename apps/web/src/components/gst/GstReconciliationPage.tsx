@@ -14,7 +14,7 @@ import {
 } from "@/lib/gst-client";
 import { needsReview, reviewQueue } from "./invoice-review";
 import { OverviewView, ReviewView, scopeRun } from "./GstViews";
-import { supplierDirectory } from "./gst-suppliers";
+import { supplierDirectory, withSupplierNames } from "./gst-suppliers";
 import { ConnectView, SettingsView, SuppliersView } from "./GstAdminViews";
 import { Alert, btn, btnPrimary, Drawer, Empty } from "./gst-ui";
 import { useTallyConnections } from "@/components/tally/TallyStatusProvider";
@@ -192,6 +192,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
       if (last) {
         const preview=snapshot?new URLSearchParams(window.location.search):null;
         if(preview?.get("supplier"))setTab("Suppliers");
+        else if(preview?.has("worksheet")){setTab("Review");setReviewQuery(preview.get("find")||"");}
         const combined=snapshot && new URLSearchParams(window.location.search).get("months")==="all";
         setPeriods(preview?.get("month")&&fromRun.includes(preview.get("month")!)?[preview.get("month")!]:combined ? fromRun.filter(p=>financialYear(p)===financialYear(last)).sort() : [last]);
       }
@@ -317,7 +318,8 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
     if(pastId) setPast(latest.result); else setRun(latest.result);
   }, [scope,pastId]);
 
-  const active = pastId ? (past?.run.id===pastId ? past : null) : run;
+  const selectedRun = pastId ? (past?.run.id===pastId ? past : null) : run;
+  const active = useMemo(()=>selectedRun && withSupplierNames(selectedRun,run),[selectedRun,run]);
   const multi=periods.length>1;
   const view = useMemo(()=>active && periods.every(p=>active.run.periods.includes(p))?scopeRun(active,periods):null,[active,periods]);
   const supplierCount = useMemo(()=>active ? supplierDirectory([active],periods).rows.length : 0,[active,periods]);
@@ -401,7 +403,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
   return (
     <AppShell>
       <div className="min-h-full bg-[#f7f4ef] px-4 py-5 text-[#111827] sm:px-6 lg:px-8">
-        <div className="mx-auto flex w-full max-w-[1540px] flex-col gap-4">
+        <div className="gst-surface mx-auto flex w-full max-w-[1540px] flex-col gap-3">
           <PageHeader
             title="GST Reconciliation"
             className="max-sm:[&>div>div]:flex-col max-sm:[&>div>div]:items-start"
@@ -424,7 +426,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                   </button>
                 </PopoverTrigger>
                 <PopoverContent align="end" collisionPadding={12} aria-label="Preview details" className="rounded-xl bg-white text-[13px] leading-relaxed text-stone-700">
-                  Read-only data saved before the Tally connector fix. Imported taxable values may be overstated.
+                  Local preview. Remarks and selections clear on reload. No changes to Tally or GST returns.
                 </PopoverContent>
               </Popover>
             ) : scope && loaded && !loadFailed ? (
@@ -474,12 +476,29 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                 </Alert>
               )}
               {error && !setupOpen && <Alert tone="bad">{error}</Alert>}
+              <div className="gst-context">
+                <nav className="flex shrink-0 gap-0.5 overflow-x-auto" role="tablist">
+                {TABS.filter((name) => (["Connect", "Settings"].includes(name) ? tab === name : true)).map((name) => {
+                  const badge = badges[name];
+                  const active = tab === name;
+                  return (
+                    <button key={name} role="tab" aria-selected={active} onClick={() => { setTab(name); if (name === "Review") showInvoices(); }}
+                      className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-1.5 sm:px-3.5 py-2.5 text-[12.5px] sm:text-[13.5px] ${active ? "border-[#2d2d2d] font-semibold text-[#1a1a1a]" : "border-transparent text-[#6b6157] hover:text-[#3d3530]"}`}>
+                      {TAB_LABEL[name] ?? name}
+                      {badge && badge.n > 0 && (
+                        <span className={`rounded-full border px-[7px] py-px text-[11.5px] font-bold ${active ? "border-[#2d2d2d] bg-[#2d2d2d] text-white" : badge.tone === "bad" ? "border-[#fecaca] bg-[#fef2f2] text-[#991b1b]" : "border-[#e7e5e4] bg-[#f5f5f4] text-[#57534e]"}`}>{badge.n}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
               {dataTab && <MonthBar periods={periods} available={active?.run.periods.includes(period)?active.run.periods:run?.run.periods??[]} apply={selection=>{
                 if(selection.length===1) return select(selection[0]);
                 setPeriods(selection);setBucket("needs");setReviewQuery("");setError("");setReviewKey(k=>k+1);
               }} period={period} years={years} status={status} select={select} action={action} update={!multi && view && !complete && !busy ? openSetup : undefined}
                 loadedData={!multi && view && complete && !busy ? {timestamp:importTime(lastImport),onAction:showData} : undefined} busy={!!busy}
-                storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={!multi && isAvailable(period)}/>}
+                storageKey={"gst:reviewed:"+(scope.companyId||scope.companyGuid||scope.companyName)+(snapshot?":snapshot":"")} canMark={!multi && isAvailable(period)}/> }
+              </div>
               {dataTab && !multi && view && !busy && !snapshot && !error && (!complete || staleSources.length>0) && <Alert tone="warn">
                 {!complete && <>Missing sources · {missingSources.map(k=>SOURCE_LABEL[k]).join(", ")}. Complete the import. </>}
                 {staleSources.length>0 && <>Updated since matching · {staleSources.map(k=>SOURCE_LABEL[k]).join(", ")}. <button className="underline" onClick={()=>showData("recalculate")}>Recalculate from saved data</button></>}
@@ -540,21 +559,7 @@ function CompanyReconciliation({scope, choices, tallyOffline, unavailable, selec
                 </div>
               </Drawer>
               )}
-              <nav className="flex gap-0.5 overflow-x-auto border-b border-[#ded8d0]" role="tablist">
-                {TABS.filter((name) => (["Connect", "Settings"].includes(name) ? tab === name : true)).map((name) => {
-                  const badge = badges[name];
-                  const active = tab === name;
-                  return (
-                    <button key={name} role="tab" aria-selected={active} onClick={() => { setTab(name); if (name === "Review") showInvoices(); }}
-                      className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-1.5 sm:px-3.5 py-3 text-[12.5px] sm:text-[13.5px] ${active ? "border-[#2d2d2d] font-semibold text-[#1a1a1a]" : "border-transparent text-[#6b6157] hover:text-[#3d3530]"}`}>
-                      {TAB_LABEL[name] ?? name}
-                      {badge && badge.n > 0 && (
-                        <span className={`rounded-full border px-[7px] py-px text-[11.5px] font-bold ${active ? "border-[#2d2d2d] bg-[#2d2d2d] text-white" : badge.tone === "bad" ? "border-[#fecaca] bg-[#fef2f2] text-[#991b1b]" : "border-[#e7e5e4] bg-[#f5f5f4] text-[#57534e]"}`}>{badge.n}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
+
 
               {dataTab && !view && !(tab==="Suppliers" && run) && <div className="rounded-xl border bg-white px-5 py-10 text-center">
                 <h2 className="font-semibold">{periodLabel(period)}</h2>

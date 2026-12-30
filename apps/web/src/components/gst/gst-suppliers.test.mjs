@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { supplierSource, supplierDirectory, requiredRuns } from "./gst-suppliers.ts";
+import { withSupplierNames, supplierName, supplierSource, supplierDirectory, requiredRuns } from "./gst-suppliers.ts";
 const oct="2026-10", nov="2026-11";
 const row={gstin:"X",key:"X-invoice",period:oct,books:{period:oct},g2a:{period:nov},g2b:{period:nov}};
 const run=(id,periods,items)=>({run:{id,periods,totals:{suppliers:[]}},items});
@@ -47,4 +47,29 @@ test("a custom selection counts a cross-month invoice once and excludes other mo
   const directory=supplierDirectory([run("abc",[oct,nov,dec],[row,other])],[oct,nov]);
   assert.deepEqual(directory.periods,[oct,nov]);
   assert.deepEqual([directory.rows.length,directory.both,directory.rows[0].items.length],[1,1,1]);
+});
+
+test("2A-only invoices use a prior month's exact GSTIN name without changing source evidence",()=>{
+  const gstin="27IEYPP1857L1ZA";
+  const raw={gstin,period:nov,key:"31",g2a:{period:nov,supplierName:gstin}};
+  const earlier={gstin,period:oct,key:"23",g2b:{period:oct,supplierName:"Saved name"}};
+  const resolved=withSupplierNames(run("a",[oct,nov],[raw,earlier,{...raw,gstin:"",key:"other"}]));
+  assert.equal(supplierName(resolved.items[0]),"Saved name");
+  assert.equal(resolved.items[0].g2a.supplierName,gstin);
+  assert.equal(supplierName(raw),"");
+  assert.equal(supplierName(resolved.items[2]),"");
+  assert.equal(supplierDirectory([resolved],nov).rows[0].name,"Saved name");
+});
+test("fallback stays within buyer and respects an invoice's own name",()=>{
+  const gstin="27IEYPP1857L1ZA";
+  const saved=run("s",[nov],[]);
+  saved.run.gstin="buyer";
+  saved.run.totals.suppliers=[{gstin,name:"From summary"}];
+  const old=run("o",[oct],[{gstin,g2a:{supplierName:gstin}},{gstin,books:{supplierName:"Existing"}}]);
+  old.run.gstin="buyer";
+  assert.equal(supplierName(withSupplierNames(old,saved).items[1]),"Existing");
+  old.items.pop();
+  assert.equal(supplierName(withSupplierNames(old,saved).items[0]),"From summary");
+  old.run.gstin="other";
+  assert.equal(supplierName(withSupplierNames(old,saved).items[0]),"");
 });

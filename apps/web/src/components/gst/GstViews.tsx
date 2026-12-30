@@ -1,5 +1,6 @@
 "use client";
 
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SupplierEvidence } from "./SupplierEvidence";
 import { CalculationDetails } from "./CalculationDetails";
 import { supplierDifference, gstMatchKind, supplierPosition, sourceFigures, supplierTax, documentTax, monthlyItems } from "./gst-figures";
@@ -11,12 +12,13 @@ import {
   ago, DECISION_LABEL, fmtDate, gstCall, inr, inrShort, periodLabel,
   type GstItem, type GstRun, type GstScopeInput, type GstSide,
 } from "@/lib/gst-client";
+import { WorkRow, OriginalCheck, useWork, save as saveDraft } from "./Investigation";
 import { SwapReview } from "./SwapReview";
 import { invoiceSwaps, timingSummary, timingRange, summaryDetail, comparisonSides, legacyDuplicate, extra2A, issueMenu, recordCounts, reviewCategories, invoiceComparison, referenceDiff, timingOnly, reviewPairs, exceedsTolerance, rateSource, supplierActions, needsReview, portalRates, issueTypes, invoiceValue, possibleReferences, reviewQueue, gstMagnitude, uncertainBase, relatedReports } from "./invoice-review";
 import { Alert, btn, btnPrimary, card, Drawer, Empty, inputCls, Pill, TONE_TEXT, type Tone } from "./gst-ui";
 
 // Some Tally ledgers use the GSTIN as the party name; that is not a name, so fall back to the portal's trade name.
-const nameOf = (item: GstItem) => [item.books, item.g2b, item.g2a].map((s) => s?.supplierName?.trim() ?? "").find((n) => n && n.toUpperCase() !== item.gstin.toUpperCase()) ?? "";
+import { supplierName as nameOf } from "./gst-suppliers";
 const num = (value: unknown) => Number(value) || 0;
 // One money format everywhere on the page: whole rupees, Indian grouping.
 const rs = (value: unknown) => inr(Math.round(num(value)));
@@ -639,7 +641,9 @@ function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, 
   const linked=!!item?.decision?.pairedWith;
   const confirmed=linked && item?.decision?.decision==="accept";
   const [editingNote,setEditingNote]=useState(false);
-  const [note, setNote] = useState(item?.decision?.note ?? "");
+  const drafts=useWork();
+  const [original,showOriginal]=useState(false);
+  const [note, setNote] = useState((onPreview&&item?drafts[item.key]?.remark:undefined)??item?.decision?.note??"");
   const [saving, setSaving] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
@@ -676,7 +680,7 @@ function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, 
   const corroborated = !!portalRow.g2a && !!portalRow.g2b && !extra2A(portalRow.g2a,portalRow.g2b);
   const canReview = !readOnly && item.bucket!=="matched" && run.run.periods.includes(item.period) && (scope.connectionId!=="local-snapshot" || !!onPreview);
   return (
-    <Drawer open onClose={onClose} title={nameOf(item) || "Supplier name not in Tally"}
+    <Drawer open onClose={onClose} title={nameOf(item) || "Supplier name unavailable"}
       subtitle={item.gstin
         ? <button type="button" title="Copy GSTIN" onClick={() => { navigator.clipboard?.writeText(item.gstin).then(() => setCopied(true), () => undefined); }} className="inline-flex items-center gap-1.5 rounded text-[#6b6157] hover:text-[#1a1a1a] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#c9a86a]">{item.gstin}{copied ? <Check className="h-3 w-3 text-[#065f46]" /> : <Copy className="h-3 w-3" />}</button>
         : "No GSTIN"}
@@ -685,7 +689,7 @@ function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, 
         <div className="space-y-2.5">
           {error && <Alert tone="bad">{error}</Alert>}
           {canReview && <div className="space-y-1.5">
-            {editingNote && <input autoFocus aria-label="Review note" value={note} onChange={e=>setNote(e.target.value)} maxLength={920} placeholder="Optional review note" className={inputCls+" w-full"}/>}
+            {editingNote && <input autoFocus aria-label="Review note" value={note} onChange={e=>{setNote(e.target.value);if(onPreview)saveDraft(item.key,{remark:e.target.value});}} maxLength={920} placeholder="Optional review note" className={inputCls+" w-full"}/>}
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs text-stone-600">{onPreview ? "Preview only · Changes reset on reload." : scope.connectionId==="demo" ? "Demo only · Changes reset on reload." : "Saved for your team. Tally and GST returns stay unchanged."}</p>
               {canReview && !editingNote && !isDecided(item) && <button className="shrink-0 text-xs font-medium text-stone-700 hover:underline" onClick={()=>setEditingNote(true)}>{note?"Edit note":"+ Add note"}</button>}
@@ -713,8 +717,11 @@ function ItemDrawer({ back, backLabel, readOnly, item, candidate, partner, run, 
       )}>
       {back && <button type="button" className="mb-4 inline-flex items-center gap-1 text-xs font-medium text-stone-600 hover:text-stone-950" onClick={back}><ChevronLeft size={14}/>{backLabel ?? "Back to supplier"}</button>}
       {readOnly && item.bucket!=="matched" && <p className="mb-3 text-xs text-stone-500">Open the review month to make changes.</p>}
+      {original?<OriginalCheck i={item} partner={paired?partner:undefined} back={()=>showOriginal(false)}/>:<>
       {comparison ? <InvoiceComparison {...comparison} confirmed={confirmed} provisional={item.g2a ?? partner?.g2a}/> : timing ? <TimingComparison item={item}/> : paired && partner ? <NoteComparison book={item.books?item:partner} portal={item.books?partner:item} confirmed={confirmed}/> : <ReviewSummary item={item} candidate={candidate}/>}
       {corroborated && <p className="mt-3 text-xs text-stone-600">GSTR-2A and 2B agree on the reference, date and amounts.</p>}
+      {onPreview&&item.docType==="inv"&&!legacyDuplicate(item)&&comparisonSides(item,paired?partner:undefined).books&&comparisonSides(item,paired?partner:undefined).portal&&<button className={btn+" mt-3"} onClick={()=>showOriginal(true)}>Compare with original invoice</button>}
+      </>}
       <SupplierEvidence timing={timing} key={run.run.id+item.key} runId={run.run.id} item={paired && partner?.books ? partner : item} scope={scope} preview={!!onPreview || !!readOnly} />
       {item.decision && (
         <p className="mt-4 rounded-lg border border-[#ece6dc] bg-[#fbfaf8] px-3 py-2 text-[11.5px] text-[#3d3530]">
@@ -757,8 +764,8 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
   return <button type="button" onClick={open}
     className="inv-row group grid w-full min-w-0 items-center gap-x-3 gap-y-2 border-t border-stone-100 px-4 py-3 text-left text-[13px] text-stone-800 hover:bg-[#faf8f4] focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-emerald-700">
     <span className="inv-supplier min-w-0">
-      <span className="block [overflow-wrap:anywhere] font-semibold" title={nameOf(i)}>{nameOf(i)||i.gstin||"Unknown supplier"}</span>
-      {nameOf(i) && <span className="block truncate text-xs text-stone-500">{i.gstin}</span>}
+      <span className="block [overflow-wrap:anywhere] font-semibold" title={nameOf(i)}>{nameOf(i)||"Supplier name unavailable"}</span>
+      {i.gstin && <span className="block truncate text-xs text-stone-500">{i.gstin}</span>}
     </span>
     <span className="inv-document min-w-0">
       <span className="block [overflow-wrap:anywhere] font-medium" title={i.invoiceNo}>{i.invoiceNo||"No document number"}</span>
@@ -771,6 +778,7 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
       <span className={"font-medium "+(i.bucket==="matched"?"text-emerald-800":taxableDiff(i)?"text-amber-900":"text-stone-800")}>{issue}</span>
       {paired || comparison ? <span className="block text-xs text-stone-600">2B · {b?.invoiceNo}</span> : candidate && <span className="block text-xs text-amber-900">{i.bucket==="valueDiff" ? "Possible swap with 2B "+candidate.g2b?.invoiceNo : "Possible "+(candidate.books ? "Tally" : "2B")+" match · "+candidate.invoiceNo}</span>}
       {context && !comparison && <span className="block text-xs text-stone-600">{context}</span>}
+      {i.decision?.note&&<span className="block truncate text-xs text-stone-500">{i.decision.note}</span>}
       {review && <span className="mt-1 block w-fit whitespace-nowrap rounded bg-stone-100 px-1.5 py-0.5 text-xs">{review}</span>}
     </span>
     <span className="inv-value tabular-nums"><span className="inv-label">Tally</span>{legacyDuplicate(i)?"Unverified":money(books)}</span>
@@ -784,7 +792,7 @@ function InvoiceRow({item:i,candidate,open}:{item:GstItem;candidate?:GstItem;ope
   </button>;
 }
 
-function ItemTable({run,items,scope,onChanged,onPreview}:{
+function ItemTable({run,items,scope,onChanged,onPreview,worksheet,recordCount,shortlisted,onShortlist}:{recordCount:number;shortlisted:number;onShortlist:()=>void;worksheet:boolean;
   run:GstRun; items:GstItem[]; scope:GstScopeInput; onChanged:()=>Promise<void>; onPreview?:PreviewDecision;
 }) {
   const [index,setIndex] = useState<number|null>(null);
@@ -792,6 +800,7 @@ function ItemTable({run,items,scope,onChanged,onPreview}:{
   const list = useRef<HTMLDivElement>(null);
   const pairs=useMemo(()=>reviewPairs(run.items),[run.items]);
   const hints = useMemo(()=>possibleReferences(run.items),[run.items]);
+  const withCess=items.some(i=>i.books?.tax.cess||i.g2b?.tax.cess||i.g2a?.tax.cess||i.g2b?.laterBooking?.tax.cess);
   const pages = Math.ceil(items.length/PAGE);
   const current = Math.min(page,pages);
   if (!items.length) return <Empty icon={<ClipboardCheck className="size-6"/>} title="No matching records" text="Try another filter or clear your search."/>;
@@ -804,22 +813,26 @@ function ItemTable({run,items,scope,onChanged,onPreview}:{
   }
   return <>
     <div className="inv-table overflow-hidden rounded-xl border border-[#ded8d0] bg-white">
-      <div ref={list} className="inv-scroll scroll-mt-28">
+      <div ref={list} className={"inv-scroll scroll-mt-28 work-table "+(withCess?"has-cess":"")}>
+        {worksheet?<div className="work-head"><span>Supplier</span><span>Document</span><span className="work-values"><span>Source</span><span>Taxable</span><span>IGST</span><span>CGST</span><span>SGST</span>{withCess&&<span>Cess</span>}</span><span>Finding</span></div>:<>
         <div className="inv-row inv-desktop sticky top-0 z-10 grid items-center gap-3 bg-[#f7f4ef] px-4 py-3 text-xs font-semibold text-stone-600">
           <span>Supplier</span><span>Document</span><span>Review reason</span>
           <span className="text-right">Tally GST</span><span className="text-right">Portal GST</span>
           <span className="text-right" title="Tally minus portal · GSTR-2B unless marked 2A">GST diff.</span><span/>
         </div>
-        {items.slice(start,start+PAGE).map((item,n)=><InvoiceRow key={item.key+"-"+n} item={item} candidate={pairs.get(item) ?? hints.get(item)} open={()=>setIndex(start+n)}/>)}
+        </>}
+        {items.slice(start,start+PAGE).map((item,n)=>worksheet?<WorkRow key={item.key+"-"+n} i={item} active={run.run.periods.includes(item.period)} hint={hints.get(item)} partner={pairs.get(item)} withCess={withCess} name={nameOf(item)||"Supplier name unavailable"} label={pairs.get(item)?"Possible match":statusOf(item)} action={pairs.get(item)?"Compare references":nextStep(item).label} open={()=>setIndex(start+n)}/>:<InvoiceRow key={item.key+"-"+n} item={item} candidate={pairs.get(item) ?? hints.get(item)} open={()=>setIndex(start+n)}/>)}
       </div>
-      {pages>1 && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 bg-[#fbfaf8] px-3 py-2 text-xs">
-        <span>{start+1}–{Math.min(start+PAGE,items.length)} of {items.length}</span>
-        <span className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 bg-[#fbfaf8] px-3 py-2 text-xs">
+        <span>{start+1}–{Math.min(start+PAGE,items.length)} of {items.length} {items.length===recordCount?"records":"reviews · "+recordCount+" records"}</span>
+        {onPreview&&shortlisted>0&&<button className="text-emerald-800 underline" onClick={onShortlist}>Shortlisted · {shortlisted}</button>}
+        {worksheet&&<span className="hidden text-stone-500 md:inline">Preview · Changes clear on reload</span>}
+        {pages>1&&<span className="flex items-center gap-2">
           <button aria-label="Previous page" disabled={current===1} onClick={()=>changePage(current-1)} className={btn}><ChevronLeft size={14}/></button>
           {current} / {pages}
           <button aria-label="Next page" disabled={current===pages} onClick={()=>changePage(current+1)} className={btn}><ChevronRight size={14}/></button>
-        </span>
-      </div>}
+        </span>}
+      </div>
     </div>
     {selected && index!==null && <ItemDrawer partner={pairs.get(selected)} candidate={pairs.get(selected) ?? hints.get(selected)} key={selected.key} item={selected} run={run} scope={scope} onPreview={onPreview}
       onClose={()=>setIndex(null)} onSaved={async()=>{await onChanged();setIndex(null);}}
@@ -1526,6 +1539,9 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   run: GstRun | null; scope: GstScopeInput; bucket: string; onBucket: (id: string) => void; onChanged: () => Promise<void>; onRun: () => void; initialQuery?: string;
 }) {
   const [query,setQuery] = useState(initialQuery);
+  const work=useWork();
+  const [sheet,setSheet]=useState(()=>!!onPreview&&new URLSearchParams(window.location.search).has("worksheet"));
+  const worksheet=!!onPreview&&sheet;
   const [supplier,setSupplier] = useState("");
   const [reason,setReason] = useState("");
   const [sort,setSort] = useState("priority");
@@ -1538,10 +1554,12 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
     return new Map(rows.map(i=>[i,issueTypes(i,hints.get(i) ?? false)]));
   },[run]);
   const [focus,setFocus]=useState<{group:string;detail?:string}|null>(null);
-  const [panel,setPanel] = useState<"filters"|"summary"|null>(null);
+  const [filtersOpen,setFiltersOpen] = useState(false);
+  const [summaryOpen,setSummaryOpen] = useState(false);
   if (!run) return <NoRun onRun={onRun}/>;
   const related = run.relatedItems ?? [];
   const tabs = [["needs","Needs review"],["hold","On hold"],["done","Reviewed"],["matched","Matched"],["all","All records"]];
+  if(onPreview)tabs.splice(1,0,["shortlist","Shortlisted"]);
   if (related.length) tabs.push(["related","Other periods"]);
   const main = tabs.some(([id])=>id===bucket) ? bucket : bucket==="cross" ? "all" : "needs";
   const selectedReason = reason || (main!==bucket ? bucket : "");
@@ -1551,7 +1569,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   const q = query.toLowerCase().trim();
   const includes = (i:GstItem)=> (!supplier || i.gstin===supplier) && (!q ||
     [i.invoiceNo,i.gstin,nameOf(i),i.books?.voucherNumber,i.g2b?.laterBooking?.voucherNumber,i.g2b?.invoiceNo,i.g2a?.invoiceNo,
-      i.g2b?.supplierName,i.g2a?.supplierName].some(s=>s?.toLowerCase().includes(q)));
+      i.g2b?.supplierName,i.g2a?.supplierName,work[i.key]?.remark,i.decision?.note].some(s=>s?.toLowerCase().includes(q)));
   const minGap=threshold==="custom"?custom:threshold;
   const aboveGap=(i:GstItem)=>!minGap || gstMagnitude(i,"gap",1,pairs.get(i))>Math.round(Number(minGap)*100);
   const pairs=reviewPairs(run.items);
@@ -1560,10 +1578,11 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
     return (includes(i) || !!partner && includes(partner)) && aboveGap(i);
   });
   const references = related.filter(i=>includes(i) && aboveGap(i));
-  const dataset = main==="related" ? references : searched.filter(i=>inFilter(i,main));
+  const inView=(i:GstItem,id:string)=>id==="shortlist"?!!work[i.key]?.pin&&(needsReview(i)||reviewQueue(i)==="hold"):inFilter(i,id);
+  const dataset = main==="related" ? references : searched.filter(i=>inView(i,main));
   const matches = (i:GstItem,id:string) => !id || (id==="double" ? doubleTaxable(i)
     : id.startsWith("status:") ? !!issues.get(i)?.includes(id.slice(7)) : inFilter(i,id));
-  const scopeRows=main==="related" ? related : run.items.filter(i=>inFilter(i,main));
+  const scopeRows=main==="related" ? related : run.items.filter(i=>inView(i,main));
   const menu=issueMenu(scopeRows,issues,main==="needs",matches);
   const selectedLabel=menu.flatMap(g=>g.options).find(([id])=>id===selectedReason)?.[1];
   // A decision can remove the last record in an active category.
@@ -1591,18 +1610,18 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
   const records=filtered.filter(i=>shown.has(i) || !!i.g2b && shown.has(pairs.get(i)!));
   const selectReason = (id:string)=>{setFocus(null);setReason(id);onBucket(main);};
   const doubled = items.filter(doubleTaxable).length;
-  const reset = ()=>{setQuery("");setSupplier("");setSupplierQuery("");setThreshold("");setCustom("");setSort("priority");selectReason("");};
+  const resetFilters = ()=>{setSupplier("");setSupplierQuery("");setThreshold("");setCustom("");setSort("priority");};
+  const reset = ()=>{setQuery("");resetFilters();selectReason("");};
   const filters = [minGap && "GST diff. > ₹"+minGap,
     supplier && supplierMap.get(supplier), ({tally:"Highest Tally GST",portal:"Highest portal GST",gap:"Largest GST difference",value:"Highest value (taxable + GST)",date:"Newest first",supplier:"Supplier A–Z"} as Record<string,string>)[sort]].filter(Boolean);
   const showLinks = main!=="related" && references.length>0 && !!(supplier||q);
-  const toggle = (id:"filters"|"summary")=>setPanel(panel===id ? null : id);
-  return <div className="space-y-3">
-    <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+  return <div className="space-y-2.5">
+    <div className="gst-tools">
       <select aria-label="Invoice status" className={inputCls+" !h-9 min-w-0 w-full max-sm:col-span-2 sm:!w-44 !font-semibold"} value={main}
         onChange={e=>{setFocus(null);setReason("");onBucket(e.target.value);}}>
-        {tabs.map(([id,label])=><option key={id} value={id}>{label} ({id==="related" ? references.length : searched.filter(i=>inFilter(i,id)).length})</option>)}
+        {tabs.map(([id,label])=><option key={id} value={id}>{label} ({id==="related" ? references.length : searched.filter(i=>inView(i,id)).length})</option>)}
       </select>
-        <select disabled={!menu.length && !selectedReason} aria-label="Issue type" title={selectedLabel || emptyLabel || "All issue types"} className={inputCls+" !h-9 min-w-0 truncate w-full sm:!w-72 max-sm:col-span-2 max-sm:!px-1.5"} value={selectedReason}
+        <select disabled={!menu.length && !selectedReason} aria-label="Issue type" title={selectedLabel || emptyLabel || "All issue types"} className={inputCls+" !h-9 min-w-0 truncate w-full sm:!w-56 max-sm:col-span-2"} value={selectedReason}
           onChange={e=>selectReason(e.target.value)}>
           <option value="">All issue types</option>
           {emptyLabel && <option value={selectedReason}>{emptyLabel} (0)</option>}
@@ -1613,8 +1632,12 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
             })}
           </optgroup>)}
         </select>
-      <div className="col-span-2 flex min-w-0 flex-1 items-center gap-2">
-      <button className={btn+" !h-9 aria-expanded:bg-stone-200"} aria-label="Summary" title="Summary" aria-expanded={panel==="summary"} onClick={()=>toggle("summary")}>
+      {onPreview&&<div className="gst-toggle" role="group" aria-label="Invoice layout">
+        <button aria-pressed={!sheet} onClick={()=>setSheet(false)}>List</button>
+        <button aria-pressed={sheet} onClick={()=>setSheet(true)}>Worksheet</button>
+      </div>}
+      <div className="gst-search flex min-w-0 flex-1 items-center gap-2">
+      <button className={btn+" !h-9 aria-expanded:bg-stone-200"} aria-label="Summary" title="Summary" aria-expanded={summaryOpen} onClick={()=>setSummaryOpen(!summaryOpen)}>
         <ChartNoAxesColumn size={15}/><span className="hidden lg:inline">Summary</span>
       </button>
       <label className="relative order-first ml-auto flex min-w-0 flex-1 items-center sm:order-none sm:max-w-xs">
@@ -1622,31 +1645,34 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
         <input type="search" aria-label="Search invoices" value={query} onChange={e=>setQuery(e.target.value)}
           placeholder="Search invoices or GSTIN" className={inputCls+" !h-9 w-full !pl-9"}/>
       </label>
-      <button className={btn+" !h-9 aria-expanded:bg-stone-200"} aria-label="Filters and sorting" aria-expanded={panel==="filters"} onClick={()=>toggle("filters")}>
-        <SlidersHorizontal size={14}/><span className="hidden sm:inline">Filters</span>{filters.length || null}
-      </button>
-    </div>
-    </div>
-    {panel==="summary" && <InvoiceSummary needs={main==="needs"} rows={rows} recordCount={records.length}
-      openGroup={(group,detail)=>{setFocus({group,detail});setPanel(null);}}/>}
-    {panel==="filters" && <div className="grid gap-2 sm:grid-cols-3">
-        <div className="flex flex-col gap-2">
-          <input type="search" className={inputCls} placeholder="Find supplier or GSTIN" aria-label="Find supplier or GSTIN"
-            value={supplierQuery} onChange={e=>{setSupplierQuery(e.target.value);setSupplier("");}}/>
-        <select aria-label="Supplier" title={supplierMap.get(supplier)} className={inputCls+" min-w-0 truncate w-full"} value={supplier} onChange={e=>{setSupplier(e.target.value);setSupplierQuery("");}}>
-          <option value="">All suppliers</option>
-          {suppliers.filter(([id,name])=>supplier===id || (name+" "+id).toLowerCase().includes(supplierQuery.trim().toLowerCase())).map(([gstin,name])=><option key={gstin} value={gstin}>{name}{name===gstin?"":" · "+gstin}</option>)}
-        </select>
-        </div>
-        <div className="flex flex-col gap-2">
+      <Popover open={filtersOpen} onOpenChange={open=>{setFiltersOpen(open);if(!open)setSupplierQuery("");}}>
+        <PopoverTrigger asChild>
+          <button className={btn+" !h-9 aria-expanded:bg-stone-200"} aria-label="Filters and sorting" title={filters.join(" · ")||"Filters and sorting"}>
+            <SlidersHorizontal size={14}/><span className="hidden sm:inline">Filters</span>
+            {!!filters.length && <span className="rounded-full bg-emerald-800 px-1.5 text-xs text-white">{filters.length}</span>}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" sideOffset={7} collisionPadding={12} aria-label="Invoice filters"
+          className="grid w-[min(19rem,calc(100vw-1.5rem))] max-h-[var(--radix-popover-content-available-height)] gap-3 overflow-y-auto rounded-xl border-stone-200 bg-white p-3.5 text-xs font-medium text-stone-800">
+          <div className="grid min-w-0 gap-1.5">
+            <label htmlFor="gst-supplier-search">Supplier</label>
+            <input id="gst-supplier-search" type="search" className={inputCls+" min-w-0 w-full"} placeholder="Find supplier or GSTIN" aria-label="Find supplier or GSTIN"
+              value={supplierQuery} onChange={e=>setSupplierQuery(e.target.value)}/>
+            <select aria-label="Supplier" title={supplierMap.get(supplier)} className={inputCls+" min-w-0 truncate w-full"} value={supplier} onChange={e=>{setSupplier(e.target.value);setSupplierQuery("");}}>
+              <option value="">All suppliers</option>
+              {suppliers.filter(([id,name])=>supplier===id || (name+" "+id).toLowerCase().includes(supplierQuery.trim().toLowerCase())).map(([gstin,name])=><option key={gstin} value={gstin}>{name}{name===gstin?"":" · "+gstin}</option>)}
+            </select>
+          </div>
+          <div className="grid min-w-0 gap-1.5">GST difference
           <select aria-label="Absolute GST difference" value={threshold} onChange={e=>setThreshold(e.target.value)} className={inputCls+" min-w-0 w-full"}>
-            <option value="">Any GST difference</option>
-            {["1","100","1000"].map(n=><option value={n} key={n}>GST difference above ₹{Number(n).toLocaleString("en-IN")}</option>)}
-            <option value="custom">Custom difference</option>
+            <option value="">Any amount</option>
+            {["1","100","1000"].map(n=><option value={n} key={n}>Above ₹{Number(n).toLocaleString("en-IN")}</option>)}
+            <option value="custom">Custom amount</option>
           </select>
           {threshold==="custom" && <input className={inputCls+" w-full"} aria-label="GST difference above rupees" type="number" min="0" step="0.01" placeholder="Above ₹" value={custom} onChange={e=>setCustom(e.target.valueAsNumber>=0?e.target.value:"")}/>}
-          {threshold && <span className="text-xs text-stone-600">Absolute difference · Requires both amounts</span>}
+          {threshold && <span className="text-xs text-stone-600">Only records with both GST amounts</span>}
         </div>
+        <label className="grid gap-1.5">Sort by
         <select aria-label="Sort invoices" className={inputCls+" min-w-0 w-full"} value={sort} onChange={e=>setSort(e.target.value)}>
           <option value="priority">Priority</option>
           <option value="tally">Highest Tally GST</option>
@@ -1656,10 +1682,20 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
           <option value="date">Newest invoice first</option>
           <option value="supplier">Supplier A–Z</option>
         </select>
-    </div>}
-    <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-      <span className={panel==="summary"?"sr-only":""} aria-live="polite">{showLinks && !items.length ? "No matches in this list" : records.length+(records.length===1?" record":" records")+(records.length!==items.length ? " · "+items.length+(main==="needs" ? (items.length===1?" review":" reviews") : (items.length===1?" row":" rows")) : "")}</span>
-      {panel!=="filters" && filters.map((label,index)=><span key={index} className="max-w-full truncate rounded bg-stone-200/70 px-2 py-1">{label}</span>)}
+        </label>
+          <div className="flex items-center justify-between border-t border-stone-200 pt-3">
+            <button className="px-1 py-1 text-emerald-800 disabled:text-stone-400" disabled={!supplierQuery&&!threshold&&!filters.length} onClick={resetFilters}>Reset</button>
+            <button className={btnPrimary} onClick={()=>{setSupplierQuery("");setFiltersOpen(false);}}>Show {items.length} {items.length===1?"result":"results"}</button>
+          </div>
+        </PopoverContent>
+      </Popover>
+    </div>
+    </div>
+    {summaryOpen && <InvoiceSummary needs={main==="needs"} rows={rows} recordCount={records.length}
+      openGroup={(group,detail)=>{setFocus({group,detail});setSummaryOpen(false);}}/>}
+    <div className={query||selectedReason||focus||filters.length||showLinks||!items.length?"flex flex-wrap items-center gap-2 text-xs text-stone-600":"sr-only"}>
+      <span className={summaryOpen?"sr-only":""} aria-live="polite">{showLinks && !items.length ? "No matches in this list" : records.length+(records.length===1?" record":" records")+(records.length!==items.length ? " · "+items.length+(main==="needs" ? (items.length===1?" review":" reviews") : (items.length===1?" row":" rows")) : "")}</span>
+      {filters.map((label,index)=><span key={index} className="max-w-full truncate rounded bg-stone-200/70 px-2 py-1">{label}</span>)}
       {focus && <button onClick={()=>setFocus(null)} className="rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-900">
         {focus.detail?.split("|").join(" · ") ?? summaryGroups.find(g=>g[0]===focus.group)?.[1]} ×
       </button>}
@@ -1673,6 +1709,7 @@ export function ReviewView({ run, scope, bucket, onBucket, onChanged, onRun, onP
       View {references.length} linked to another period
     </button>}
     {main==="related" && <p className="text-xs text-stone-600">Reported in this period. Review these records in their booking month.</p>}
-    {(items.length>0 || !showLinks) && <ItemTable key={JSON.stringify([bucket,reason,supplier,query,sort,minGap])} items={items} run={run} scope={scope} onPreview={onPreview} onChanged={onChanged}/>}
+    {main==="shortlist"&&!items.length?<p className="py-8 text-center text-sm">No shortlisted invoices here. Select Shortlist on an open worksheet row.</p>:
+    (items.length>0 || !showLinks) && <ItemTable recordCount={records.length} shortlisted={run.items.filter(i=>inView(i,"shortlist")).length} onShortlist={()=>{reset();onBucket("shortlist");setSheet(true)}} worksheet={worksheet} key={JSON.stringify([bucket,reason,supplier,query,sort,minGap])} items={items} run={run} scope={scope} onPreview={onPreview} onChanged={onChanged}/>}
   </div>;
 }

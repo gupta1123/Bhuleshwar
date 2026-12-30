@@ -1,5 +1,41 @@
 import type { GstRun, GstItem } from "@/lib/gst-client";
 
+const normalize = (value?:string) => value?.trim().toUpperCase() ?? "";
+function usableName(name?:string) {
+  const text = name?.trim() ?? "";
+  return /^(?:—|-|[0-9]{2}[A-Z0-9]{13})$/i.test(text) ? "" : text;
+}
+
+export function supplierName(item:GstItem) {
+  return usableName(item.books?.supplierName) || usableName(item.g2b?.supplierName)
+    || usableName(item.g2a?.supplierName) || usableName(item.displaySupplierName);
+}
+
+// Resolve before selecting months. Leave source evidence and matching keys untouched.
+export function withSupplierNames(run:GstRun, latest?:GstRun|null):GstRun {
+  const names = new Map<string,string>();
+  const buyer = normalize(run.run.gstin);
+  const runs = latest && latest !== run && buyer && buyer === normalize(latest.run.gstin)
+    ? [run,latest] : [run];
+  for (const source of runs) {
+    for (const item of source.items) {
+      const id = normalize(item.gstin);
+      const name = supplierName(item);
+      if (id && name && !names.has(id)) names.set(id,name);
+    }
+    for (const row of source.run.totals.suppliers) {
+      const id = normalize(row.gstin);
+      const name = usableName(row.name);
+      if (id && name && !names.has(id)) names.set(id,name);
+    }
+  }
+  const resolve = (item:GstItem) => {
+    const name = names.get(normalize(item.gstin));
+    return name && !supplierName(item) ? {...item,displaySupplierName:name} : item;
+  };
+  return {...run,items:run.items.map(resolve),relatedItems:run.relatedItems?.map(resolve)};
+}
+
 export type SupplierSource = "both" | "books" | "portal";
 export type SupplierRecord = {
   gstin: string; name: string; items: GstItem[]; books: GstItem[]; portal: GstItem[];
@@ -31,8 +67,7 @@ export function supplierDirectory(runs: GstRun[], month?: string|string[]) {
         suppliers.set(gstin,row);
         seen.set(gstin,new Set());
       }
-      if (!row.name) row.name = [names.get(item.gstin), item.books?.supplierName, item.g2b?.supplierName, item.g2a?.supplierName]
-        .find(n => n && n !== gstin && n !== "—") || "";
+      if (!row.name) row.name = usableName(names.get(item.gstin)) || supplierName(item);
       // Keep full evidence in the detail panel, but count tax only in the booking month.
       if (books) row.books.push(item);
       if (portal) row.portal.push(item);

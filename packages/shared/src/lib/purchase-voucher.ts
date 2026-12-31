@@ -196,7 +196,12 @@ export function calculatePurchaseVoucher(input: PurchaseCalculationInput) {
   const igst = byKind("igst");
   const gst = cgst + sgst + igst;
 
-  const tdsBasis = purchaseMoneyPaise(input.tds194qBasisAmount) ?? basic;
+  // Use source amounts before booking-rounding. Freight has separate withholding.
+  const overrideBasis = purchaseMoneyPaise(input.tds194qBasisAmount);
+  const tdsBasis = overrideBasis !== null && overrideBasis > 0
+    ? overrideBasis
+    : coreBases.slice(0, input.lines.length).reduce((sum, amount) => sum + amount, 0)
+      + extraBases.reduce((sum, amount) => sum + amount, 0);
   const tdsRate = purchaseRateBasisPoints(input.tds194qRate) ?? 0;
   const rawTds = input.tds194qEnabled ? taxAmount(tdsBasis, tdsRate) : 0;
   const tds194q = input.tds194qRounding === "nearest_rupee" ? Math.round(rawTds / 100) * 100 : rawTds;

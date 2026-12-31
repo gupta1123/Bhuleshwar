@@ -198,3 +198,15 @@ test("whole rupee booking leaves either sign for settlement without a round-off 
   assert.equal(allowed(true, calc({...data,invoiceTotal:"1120613"})),false);
   assert.equal(allowed(true, {...result,sourceGstDifference:"0.01"}),false);
 });
+
+test("purchase TDS includes loading and insurance once, excludes freight and respects a reviewed basis", () => {
+  const data = input({lines:[{lineId:"1", taxableAmount:"1702800"}],
+    additionalCharges:[{id:"1",label:"Insurance",amount:"40"},{id:"2",label:"Loading",amount:"11880"}],
+    tds194qEnabled:true,tds194qBasisAmount:"",tds194qRate:"0.1",tds194qRounding:"nearest_rupee"});
+  const calculate = overrides => calculator.calculatePurchaseVoucher({...data,...overrides});
+  assert.equal(calculate({}).tds194qBasisAmount,"1714720.00");
+  assert.equal(calculate({freightAmount:"10000"}).tds194qAmount,"1715.00");
+  assert.equal(calculate({tds194qBasisAmount:"1702800"}).tds194qAmount,"1703.00");
+  assert.equal(calculate({additionalCharges:[]}).tds194qAmount,"1703.00");
+  assert.equal(calculate({tds194qEnabled:false}).tds194qAmount,"0.00");
+});

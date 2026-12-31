@@ -138,6 +138,7 @@ export function fillSavedTdsLedgers(review: TallyPostingReview, saved: Record<st
 export type TallyPostingResponse = {
   postingPhase?: string;
   savedTdsLedgers?: Record<string, string>;
+  savedStockMappings?: { hsn: string; name: string }[];
   liveMatchingComplete?: boolean;
   supplierLedgerMatch?: SupplierLedgerMatch;
   lineMasterMatches?: PurchaseLineMasterSuggestion[];
@@ -444,7 +445,8 @@ function liveTokenAffinity(left: unknown, right: unknown) {
 export function prepareLiveTallyCatalogue(
   resultValue: unknown,
   review?: TallyPostingReview | null,
-  savedTdsLedgers?: Record<string, string>
+  savedTdsLedgers?: Record<string, string>,
+  savedStockMappings: TallyPostingResponse["savedStockMappings"] = []
 ): { compactResult: unknown; masterOptions: TallyPostingResponse["masterOptions"] } {
   const result = liveRecord(resultValue);
   const masters = liveRecord(result?.masters);
@@ -660,6 +662,14 @@ export function prepareLiveTallyCatalogue(
   const selectedStockNames = new Set((review?.lines ?? [])
     .map((line) => liveKey(line.stockItemName))
     .filter(Boolean));
+  // Saved mappings must survive the fuzzy top-12 cutoff even for different
+  // item descriptions and shorter Tally HSN codes. Never synthesize a master.
+  for (const mapping of savedStockMappings) {
+    const prefix = String(mapping.hsn ?? "").replace(/\D/g, "");
+    if (prefix && review?.lines.some(line => String(line.hsn ?? "").replace(/\D/g, "").startsWith(prefix))) {
+      selectedStockNames.add(liveKey(mapping.name));
+    }
+  }
   const compactStockByName = new Map<string, TallyMasterOption>();
   for (const option of stockItemOptions) {
     if (selectedStockNames.has(liveKey(option.name))) compactStockByName.set(liveKey(option.name), option);
@@ -679,7 +689,9 @@ export function prepareLiveTallyCatalogue(
       .slice(0, 12)
       .forEach(({ option }) => compactStockByName.set(liveKey(option.name), option));
   }
-  const compactStockItems = Array.from(compactStockByName.values()).map(liveValidationMasterRow);
+  // Preserve duplicates so backend uniqueness checks see ambiguous names.
+  const compactStockItems = stockItemOptions.filter(option => compactStockByName.has(liveKey(option.name)))
+    .map(liveValidationMasterRow);
   const relevantUnits = new Set([
     ...(review?.lines ?? []).map((line) => liveKey(line.unit)),
     ...Array.from(compactStockByName.values()).map((option) => liveKey(option.unitName)),

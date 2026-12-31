@@ -960,7 +960,7 @@ export function TallyPurchasePostingPanel({
       const connectionId = next.selectedConnectionId;
       const companyName = next.selectedCompanyName;
       const applyCatalogue = async (liveMasters: unknown, noticeText: string) => {
-        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers);
+        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers, next.savedStockMappings);
         if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('Tally returned no ledgers. Check the selected company and use Refresh to retry.');
         liveMasterResultRef.current = liveCatalogue.compactResult;
         liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -990,7 +990,7 @@ export function TallyPurchasePostingPanel({
       // Fill dropdowns and resolve fixed masters from SQL immediately. This
       // preview is non-authoritative; the full live pass below validates it.
       const applyCachedOptions = async (liveMasters: unknown) => {
-        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers);
+        const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, next.review, next.savedTdsLedgers, next.savedStockMappings);
         if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('The saved Tally catalogue is empty.');
         liveMasterResultRef.current = liveCatalogue.compactResult;
         liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -1987,7 +1987,7 @@ export function TallyPurchasePostingPanel({
         },
         onProgress: (message) => setNotice(message),
       });
-      const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, review, payload?.savedTdsLedgers);
+      const liveCatalogue = prepareLiveTallyCatalogue(liveMasters, review, payload?.savedTdsLedgers, payload?.savedStockMappings);
       if (!liveCatalogue.masterOptions.ledgers.length) throw new Error('Tally returned no ledgers. Check the selected company and use Refresh to retry.');
       liveMasterResultRef.current = liveCatalogue.compactResult;
       liveMasterOptionsRef.current = liveCatalogue.masterOptions;
@@ -2215,14 +2215,6 @@ export function TallyPurchasePostingPanel({
     return String(Math.abs(Number((printed || "0").replace(/,/g, ""))) || 0);
   };
   const liveAdditionalCharges = review.additionalCharges ?? [];
-  const liveAdditionalChargesBasis = liveAdditionalCharges.reduce(
-    (sum, charge) => sum + Math.max(0, Number(String(charge.amount ?? "").replace(/,/g, "")) || 0),
-    0
-  );
-  const liveLinesBasis = review.lines.reduce(
-    (sum, line) => sum + Math.max(0, Number(String(line.taxableAmount ?? "").replace(/,/g, "")) || 0),
-    0
-  );
   const liveCoreCalculation = calculatePurchaseVoucher({
     roundPurchaseAndGst: review.roundPurchaseAndGst,
     taxMode: localTaxMode,
@@ -2249,7 +2241,7 @@ export function TallyPurchasePostingPanel({
     confirmedRoundOffAmount: review.roundOffAmount,
     tcsAmount: tcsEnabled ? review.tcsAmount : "0",
     tds194qEnabled: review.applyTds194q,
-    tds194qBasisAmount: review.tds194qBasisAmount || (liveAdditionalChargesBasis > 0 ? (liveLinesBasis + liveAdditionalChargesBasis).toFixed(2) : ""),
+    tds194qBasisAmount: review.tds194qBasisAmount,
     tds194qRate: review.tds194qRate,
     tds194qRounding: review.tds194qRounding,
     transportTdsEnabled: payload.accountingSettings.transporterTdsEnabled && review.applyTransportTds,
@@ -2292,13 +2284,6 @@ export function TallyPurchasePostingPanel({
       Number(calculation.basicAmount) > 0
   );
   const purchaseGoodsTdsActive = review.applyTds194q;
-  const tds194qBasisPreview = Number(review.tds194qBasisAmount || calculation?.basicAmount || 0);
-  const tds194qRawPreview = Number.isFinite(tds194qBasisPreview)
-    ? tds194qBasisPreview * Number(review.tds194qRate || 0) / 100
-    : 0;
-  const tds194qAmountPreview = review.tds194qRounding === "nearest_rupee"
-    ? Math.round(tds194qRawPreview)
-    : Math.round(tds194qRawPreview * 100) / 100;
   const cgstTdsActive = Number(calculation?.cgstTdsAmount || 0) > 0;
   const sgstTdsActive = Number(calculation?.sgstTdsAmount || 0) > 0;
   const igstTdsActive = Number(calculation?.igstTdsAmount || 0) > 0;
@@ -3013,7 +2998,7 @@ export function TallyPurchasePostingPanel({
                     194Q basis and rounding <ChevronDown className="ml-1 inline h-3 w-3 transition group-open:rotate-180" />
                   </summary>
                   <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                    <Field compact disabled={locked} issues={scopeIssues("tax", ["TDS_194Q_BASIS_REQUIRED"])} label="Taxable basis" onChange={(value) => updateReview("tds194qBasisAmount", value)} sourceValue={calculation?.basicAmount} value={review.tds194qBasisAmount || calculation?.basicAmount || ""} />
+                    <Field compact disabled={locked} issues={scopeIssues("tax", ["TDS_194Q_BASIS_REQUIRED"])} label="Taxable basis" onChange={(value) => updateReview("tds194qBasisAmount", value)} sourceValue={liveCoreCalculation.tds194qBasisAmount} value={review.tds194qBasisAmount || liveCoreCalculation.tds194qBasisAmount} />
                     <Field compact disabled={locked} issues={scopeIssues("tax", ["TDS_194Q_RATE_REQUIRED"])} label="TDS rate %" onChange={(value) => updateReview("tds194qRate", value)} value={review.tds194qRate} />
                     <label className="block text-[11px] font-medium text-slate-600">
                       Rounding
@@ -3203,8 +3188,8 @@ export function TallyPurchasePostingPanel({
                         </label>
                       </div>
                       <div className="text-[11px] font-medium leading-4 text-slate-500">Reviewer confirmed</div>
-                      <div className="pt-1 text-xs text-slate-700">{money(String(tds194qBasisPreview))}</div>
-                      <div className="pt-1 text-xs font-semibold text-slate-900">{money(String(tds194qAmountPreview))}</div>
+                      <div className="pt-1 text-xs text-slate-700">{money(liveCoreCalculation.tds194qBasisAmount)}</div>
+                      <div className="pt-1 text-xs font-semibold text-slate-900">{money(liveCoreCalculation.tds194qAmount)}</div>
                       <MasterCombobox {...masterContext} compact hideLabel id="field-tds-194q-ledger" disabled={masterSelectionDisabled} emptyMessage="No live Tally ledger is available." issues={scopeIssues("tax", ["TDS_194Q_LEDGER_REQUIRED"])} label="Purchase TDS ledger" onChange={(value) => updateReview("tds194qLedgerName", value)} options={tds194qOptions} suggestedNames={tds194qRanked.suggestedNames} value={review.tds194qLedgerName} />
                       <div className="pt-1 text-[10px] font-semibold text-emerald-700">Enabled</div>
                     </div>

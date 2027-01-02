@@ -8914,6 +8914,7 @@ function startCashDiscountLiveChannel(config, executeExclusive, options = {}) {
           }
           const masters = isPurchaseRead
             ? (await cashDiscountReadContext.run({
+                purchaseMasterRead: true,
                 signal: controller.signal,
                 deadlineAt,
                 benchmark,

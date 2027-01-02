@@ -150,3 +150,15 @@ test('posting can take the lane between scan chunks', async()=>{
   const next=queue.run(()=>order.push('scan-2'),{priority:50});
   release();await Promise.all([chunk,post,next]);assert.deepEqual(order,['scan-1','posting','scan-2']);
 });
+
+test("full purchase scan has an isolated bounded XML budget", async () => {
+  const bytes = 8 * 1024 * 1024 + 1;
+  const xml = "<ENVELOPE>" + " ".repeat(bytes) + "</ENVELOPE>";
+  await cashDiscountReadContext.run({ purchaseMasterRead: true }, async () => {
+    assert.equal((await readBoundedXml(new Response(xml))).length, xml.length);
+    await assert.rejects(readBoundedXml(new Response("x", {
+      headers: { "content-length": String(64 * 1024 * 1024 + 1) },
+    })), /purchase catalogue exceeded/);
+  });
+  await assert.rejects(readBoundedXml(new Response(xml)), /Cash Discount size limit/);
+});
